@@ -83,7 +83,7 @@ func (a *TopicAdapter) Publish(ctx context.Context, opts backends.PublishOptions
 	}
 
 	msg := toSBMessage(opts.Message, opts.Properties,
-		opts.MessageID, opts.CorrelationID, opts.ReplyTo, opts.ContentType, opts.TTL)
+		opts.MessageID, opts.CorrelationID, opts.ReplyTo, opts.ContentType, opts.Subject, opts.TTL)
 
 	return sender.SendMessage(ctx, msg, nil)
 }

@@ -38,7 +38,7 @@ func NewTopicAdapter(connArgs ConnArguments, maxLen int64) (*TopicAdapter, error
 // Publish publishes a message to a topic.
 func (a *TopicAdapter) Publish(ctx context.Context, opts backends.PublishOptions) error {
 	fields := buildFields(opts.Message, opts.Properties,
-		opts.MessageID, opts.CorrelationID, opts.ReplyTo, opts.ContentType)
+		opts.MessageID, opts.CorrelationID, opts.ReplyTo, opts.ContentType, opts.Key)
 
 	args := &redis.XAddArgs{
 		Stream: opts.Topic,

@@ -60,8 +60,10 @@ func TestForwardCommand_PreservesMetadata(t *testing.T) {
 		CorrelationID: "c1",
 		ReplyTo:       "rq",
 		ContentType:   "application/json",
-		Priority:      6,
+		Priority:      new(6),
 		Persistent:    true,
+		TTL:           45000,
+		Subject:       "orders",
 		Properties:    map[string]any{"env": "prod"},
 	}
 	mock := &mockQueueBackend{receiveMsgs: []*backends.Message{msg}, receiveErr: context.Canceled}
@@ -79,7 +81,8 @@ func TestForwardCommand_PreservesMetadata(t *testing.T) {
 	o := mock.lastSendOpts
 	if string(o.Message) != "payload" || o.Key != "part-1" || o.MessageID != "orig" ||
 		o.CorrelationID != "c1" || o.ReplyTo != "rq" ||
-		o.ContentType != "application/json" || o.Priority != 6 || !o.Persistent || o.Properties["env"] != "prod" {
+		o.ContentType != "application/json" || o.Priority != 6 || !o.Persistent || o.Properties["env"] != "prod" ||
+		o.TTL != 45000 || o.Subject != "orders" {
 		t.Errorf("metadata not preserved: %+v", o)
 	}
 }

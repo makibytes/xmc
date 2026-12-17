@@ -18,10 +18,10 @@ import (
 // has been fixed, but it equally serves to drain or relocate a queue.
 //
 // The move is destructive: each message is consumed from the source and then
-// sent to the destination. Message metadata (correlation ID, content type,
-// reply-to, priority, persistence and application properties) is preserved; the
-// destination assigns a fresh message ID, mirroring how brokers treat redriven
-// messages.
+// sent to the destination. All message metadata (message ID, correlation ID,
+// content type, reply-to, subject, priority, persistence, key, remaining TTL
+// and application properties) is preserved, like forward and bridge do, so a
+// redriven message stays recognisable to deduplicating consumers.
 //
 // If a send fails, the in-flight message — already consumed from the source — is
 // written to stdout so it is not lost, and the command stops with an error.
@@ -85,17 +85,7 @@ func doMove(cmd *cobra.Command, args []string, backend backends.QueueBackend) er
 			return err
 		}
 
-		sendErr := backend.Send(ctx, backends.SendOptions{
-			Queue:         destination,
-			Message:       message.Data,
-			Properties:    message.Properties,
-			CorrelationID: message.CorrelationID,
-			ReplyTo:       message.ReplyTo,
-			ContentType:   message.ContentType,
-			Priority:      message.Priority,
-			Persistent:    message.Persistent,
-			Key:           message.Key,
-		})
+		sendErr := backend.Send(ctx, message.SendOptions(destination))
 		if sendErr != nil {
 			// The message was already consumed from the source; surface it so
 			// the operator can recover the one in-flight message.

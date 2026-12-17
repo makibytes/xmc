@@ -75,7 +75,9 @@ func convertPublish(msg *paho.Publish, stripQueuePrefix bool) *backends.Message 
 	}
 
 	if p.MessageExpiry != nil {
-		// Remaining lifetime in seconds, decremented by the broker while queued.
+		// Remaining lifetime in seconds, decremented by the broker while queued
+		// (MQTT 5 spec 3.3.2.3.3), so it is exactly what a relay must carry on.
+		result.TTL = int64(*p.MessageExpiry) * 1000
 		result.InternalMetadata = map[string]any{"message-expiry": *p.MessageExpiry}
 	}
 

@@ -53,9 +53,10 @@ func (a *TopicAdapter) Publish(ctx context.Context, opts backends.PublishOptions
 		return err
 	}
 
-	body := string(opts.Message)
-	attrs := snsAttributes(opts.Properties,
+	wm := encodeMessage(opts.Message, opts.Properties,
 		opts.MessageID, opts.CorrelationID, opts.ReplyTo, opts.ContentType)
+	body := wm.Body
+	attrs := snsAttributes(wm.Attrs)
 
 	input := &sns.PublishInput{
 		TopicArn:          &topicARN,

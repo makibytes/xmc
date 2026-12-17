@@ -3,6 +3,10 @@
 package redis
 
 import (
+	"strconv"
+	"strings"
+	"time"
+
 	"github.com/makibytes/xmc/broker/backends"
 )
 
@@ -12,10 +16,15 @@ const (
 	fieldCorrelationID = backends.PropCorrelationID
 	fieldReplyTo       = backends.PropReplyTo
 	fieldContentType   = backends.PropContentType
-	propPrefix         = "p:"
+	// fieldKey keeps the canonical message Key. A stream has no partitions, so it
+	// does not route anything here; it is stored so a Kafka -> Redis -> Kafka
+	// relay keeps the key. Collision-free: application properties live under
+	// propPrefix.
+	fieldKey   = "key"
+	propPrefix = "p:"
 )
 
-func buildFields(data []byte, props map[string]any, messageID, correlationID, replyTo, contentType string) map[string]any {
+func buildFields(data []byte, props map[string]any, messageID, correlationID, replyTo, contentType, key string) map[string]any {
 	fields := map[string]any{
 		fieldData: data,
 	}
@@ -30,6 +39,9 @@ func buildFields(data []byte, props map[string]any, messageID, correlationID, re
 	}
 	if contentType != "" {
 		fields[fieldContentType] = contentType
+	}
+	if key != "" {
+		fields[fieldKey] = key
 	}
 	for k, v := range backends.StringifyProps(props) {
 		fields[propPrefix+k] = v
@@ -56,6 +68,8 @@ func streamToMessage(id string, values map[string]any) *backends.Message {
 			msg.ReplyTo = s
 		case fieldContentType:
 			msg.ContentType = s
+		case fieldKey:
+			msg.Key = s
 		default:
 			if len(k) > len(propPrefix) && k[:len(propPrefix)] == propPrefix {
 				msg.Properties[k[len(propPrefix):]] = s
@@ -70,5 +84,19 @@ func streamToMessage(id string, values map[string]any) *backends.Message {
 		msg.MessageID = id
 	}
 
+	msg.Timestamp = entryIDTime(id)
+
 	return msg
+}
+
+// entryIDTime extracts the creation time from a stream entry ID, whose first
+// part is the server's Unix time in milliseconds ("1700000123456-0"). Zero when
+// the ID is not in that form.
+func entryIDTime(id string) time.Time {
+	ms, _, _ := strings.Cut(id, "-")
+	n, err := strconv.ParseInt(ms, 10, 64)
+	if err != nil || n <= 0 {
+		return time.Time{}
+	}
+	return time.UnixMilli(n)
 }

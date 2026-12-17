@@ -1,12 +1,14 @@
 package cmd
 
 import (
-	"bufio"
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os/exec"
 	"strings"
+	"syscall"
 
 	"github.com/makibytes/xmc/broker/backends"
 	"github.com/makibytes/xmc/log"
@@ -114,6 +116,43 @@ func resolveBridgeTopology(cmd *cobra.Command, queueCapable, topicCapable bool) 
 	}
 }
 
+// bridgeBatchBytes is how much NDJSON the bridge collects before handing it to
+// the target. Bridge is the bulk-migration path, so records are batched instead
+// of costing one write(2) each; the batch is also flushed whenever the source
+// runs dry, so a trickle stream still reaches the target promptly.
+const bridgeBatchBytes = 32 * 1024
+
+// bridgeTarget is the long-lived subprocess a bridge streams NDJSON into. It is
+// reaped by a goroutine so the bridge notices the moment it exits instead of
+// only when the next write fails.
+type bridgeTarget struct {
+	stdin   io.WriteCloser
+	done    chan struct{} // closed once the process has exited
+	waitErr error         // the process's exit status; valid after done is closed
+}
+
+func startBridgeTarget(ctx context.Context, target string, out, errw io.Writer) (*bridgeTarget, error) {
+	proc, stdin, err := startTargetProcess(ctx, target, out, errw)
+	if err != nil {
+		return nil, err
+	}
+	t := &bridgeTarget{stdin: stdin, done: make(chan struct{})}
+	go func() {
+		t.waitErr = proc.Wait()
+		close(t.done)
+	}()
+	return t, nil
+}
+
+func (t *bridgeTarget) exited() bool {
+	select {
+	case <-t.done:
+		return true
+	default:
+		return false
+	}
+}
+
 func doBridge(cmd *cobra.Command, args []string, queueBackend backends.QueueBackend, topicBackend backends.TopicBackend) error {
 	source := args[0]
 	target, _ := cmd.Flags().GetString("to")
@@ -142,26 +181,29 @@ func doBridge(cmd *cobra.Command, args []string, queueBackend backends.QueueBack
 	// mid-drain the moment --for expires, dropping whatever it hadn't yet published from
 	// its stdin buffer. The bounded ctx still governs the read loop below; once it ends
 	// (--for expiry, count reached, or Ctrl-C, which streamContext turns into a clean
-	// stop), the deferred flush, stdinPipe.Close() and proc.Wait() let the target finish
-	// gracefully via EOF and the summary is printed.
-	proc, stdinPipe, err := startTargetProcess(cmd.Context(), target, out, errw)
+	// stop), the final flush, closing the target's stdin and waiting for it let the
+	// target finish gracefully via EOF and the summary is printed.
+	tgt, err := startBridgeTarget(cmd.Context(), target, out, errw)
 	if err != nil {
 		return err
 	}
-	// Buffer writes to the target's stdin: bridge is the bulk-migration path,
-	// and a bufio.Writer collapses what would otherwise be one write(2) per
-	// message into ~15k for a 1M-message run. Flushed at every source-empty
-	// poll below so trickle-stream latency is unchanged, and once more here
-	// before Close so nothing buffered is lost when the loop exits any other
-	// way (--for deadline, count reached, interrupt).
-	bw := bufio.NewWriter(stdinPipe)
-	defer func() {
-		bw.Flush() //nolint:errcheck
-		_ = stdinPipe.Close()
-		proc.Wait() //nolint:errcheck
+
+	// A target that dies (bad credentials, unreachable broker, a record it
+	// rejects) must stop the bridge at once: every further message would be
+	// consumed from the source only to be lost.
+	loopCtx, stopLoop := context.WithCancel(ctx)
+	defer stopLoop()
+	go func() {
+		select {
+		case <-tgt.done:
+			stopLoop()
+		case <-loopCtx.Done():
+		}
 	}()
 
 	// readFn abstracts over Receive (queue) / Subscribe (topic) for the source.
+	// Verbosity is Normal like forward and move: the Quiet default means "data
+	// only", which a lossless relay must never ask for.
 	var readFn func(context.Context) (*backends.Message, error)
 	var readErrLabel string
 	if topicBackend != nil {
@@ -172,6 +214,7 @@ func doBridge(cmd *cobra.Command, args []string, queueBackend backends.QueueBack
 				GroupID:     groupID,
 				Timeout:     timeout,
 				Wait:        false,
+				Verbosity:   backends.VerbosityNormal,
 				Selector:    selector,
 				Acknowledge: true,
 			})
@@ -184,47 +227,153 @@ func doBridge(cmd *cobra.Command, args []string, queueBackend backends.QueueBack
 				Timeout:     timeout,
 				Wait:        false,
 				Acknowledge: true,
+				Verbosity:   backends.VerbosityNormal,
 				Selector:    selector,
 			})
 		}
 	}
 
+	var batch bytes.Buffer
+	undelivered := 0
+	// flush hands the collected records to the target. When that fails the
+	// records are not lost: they are printed to stdout as NDJSON (complete,
+	// metadata included) so they can be fed to `send --ndjson` as they are.
+	flush := func() error {
+		if batch.Len() == 0 {
+			return nil
+		}
+		n, err := tgt.stdin.Write(batch.Bytes())
+		if err != nil {
+			undelivered = recoverUndelivered(out, errw, batch.Bytes(), n)
+			batch.Reset()
+			return err
+		}
+		batch.Reset()
+		return nil
+	}
+
 	bridged := 0
+	var readErr, writeErr error
 	for count == 0 || bridged < count {
-		if ctx.Err() != nil {
+		if loopCtx.Err() != nil {
 			break
 		}
-		msg, err := readFn(ctx)
+		msg, err := readFn(loopCtx)
 		if err != nil {
-			// ctx.Err() catches the outer --for deadline or kill signal.
-			if ctx.Err() != nil {
+			// loopCtx.Err() catches the outer --for deadline, a kill signal and a
+			// target that exited.
+			if loopCtx.Err() != nil {
 				break
 			}
 			// An empty poll (see backends.IsNoMessage) — keep looping.
 			if backends.IsNoMessage(err) {
 				// Source empty this poll: flush now so a trickle stream still
 				// reaches the target promptly instead of sitting in the buffer.
-				if err := bw.Flush(); err != nil {
-					return fmt.Errorf("write to target: %w", err)
+				if writeErr = flush(); writeErr != nil {
+					break
 				}
 				continue
 			}
-			return fmt.Errorf("%s %s: %w", readErrLabel, source, err)
+			readErr = fmt.Errorf("%s %s: %w", readErrLabel, source, err)
+			break
 		}
 
-		if err := displayMessageNDJSON(bw, msg); err != nil {
+		if err := displayMessageNDJSON(&batch, msg); err != nil {
 			emitUndelivered(out, msg.Data)
-			return fmt.Errorf("write to target: %w", err)
+			readErr = fmt.Errorf("encode message for target: %w", err)
+			break
 		}
-
 		bridged++
 		st.record(len(msg.Data))
 		if !quiet && log.IsVerbose {
 			_, _ = fmt.Fprintf(errw, "bridged message %d from %s\n", bridged, source)
 		}
+		if batch.Len() >= bridgeBatchBytes {
+			if writeErr = flush(); writeErr != nil {
+				break
+			}
+		}
+	}
+
+	// Whatever way the loop ended, records already consumed from the source
+	// still go to the target (unless it is gone, in which case they are
+	// recovered on stdout).
+	if writeErr == nil {
+		writeErr = flush()
+	}
+	exitedEarly := tgt.exited()
+	_ = tgt.stdin.Close()
+	<-tgt.done
+
+	switch {
+	case readErr != nil:
+		return readErr
+	case targetFailed(tgt.waitErr, exitedEarly, cmd.Context()):
+		// Bridge is an at-most-once hand-off: a record the target accepted into
+		// its stdin may still never have been stored (the target can die before
+		// it reads or publishes it), so only "read from the source" is certain.
+		lost := ""
+		if n := bridged - undelivered; n > 0 {
+			lost = fmt.Sprintf(" (%d message(s) already read from %s may not have been delivered)", n, source)
+		}
+		return fmt.Errorf("target command %q %s: %w%s",
+			target, targetExitWhen(exitedEarly), targetExitCause(tgt.waitErr), lost)
+	case writeErr != nil:
+		return fmt.Errorf("write to target: %w", writeErr)
 	}
 
 	return summarizeForward(out, bridged, source, target)
+}
+
+// recoverUndelivered prints the NDJSON records of data that the target did not
+// take (written is how many leading bytes the failed Write accepted) and tells
+// the operator how to re-import them. The record that straddles the cut is
+// included whole, since the target saw at most half of it. Returns the number
+// of records printed.
+func recoverUndelivered(out, errw io.Writer, data []byte, written int) int {
+	start := 0
+	if written > 0 && written <= len(data) {
+		start = bytes.LastIndexByte(data[:written], '\n') + 1
+	}
+	rest := data[start:]
+	n := bytes.Count(rest, []byte{'\n'})
+	_, _ = fmt.Fprintf(errw, "target command stopped accepting records; %d undelivered record(s) follow on stdout as NDJSON (re-import with: send --ndjson)\n", n)
+	_, _ = out.Write(rest)
+	return n
+}
+
+// targetFailed decides whether the target's exit is a failure the bridge must
+// report. Exiting before the bridge closed its stdin is always one (even with
+// status 0: the target stopped reading while messages were still flowing). A
+// non-zero status after a clean EOF is one too. Not failures: the user
+// cancelling the command (the process is killed with the command context) and
+// Ctrl-C, which the terminal delivers to the target as well.
+func targetFailed(waitErr error, exitedEarly bool, cmdCtx context.Context) bool {
+	if cmdCtx.Err() != nil {
+		return false
+	}
+	var ee *exec.ExitError
+	if errors.As(waitErr, &ee) {
+		if ws, ok := ee.Sys().(syscall.WaitStatus); ok && ws.Signaled() && ws.Signal() == syscall.SIGINT {
+			return false
+		}
+		return true
+	}
+	return exitedEarly
+}
+
+func targetExitWhen(exitedEarly bool) string {
+	if exitedEarly {
+		return "exited early"
+	}
+	return "failed"
+}
+
+func targetExitCause(waitErr error) error {
+	if waitErr == nil {
+		return errors.New("it stopped reading while messages were still being relayed")
+	}
+	return waitErr
 }
 
 func startTargetProcess(ctx context.Context, target string, out, errw io.Writer) (*exec.Cmd, io.WriteCloser, error) {

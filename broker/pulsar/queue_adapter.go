@@ -42,6 +42,7 @@ func (a *QueueAdapter) Send(ctx context.Context, opts backends.SendOptions) erro
 		Payload:    opts.Message,
 		Key:        opts.Key,
 		Properties: backends.StringifyProps(opts.Properties),
+		EventTime:  opts.Timestamp, // zero = unset; carries the origin creation time of a relayed message
 	}
 	if opts.MessageID != "" {
 		msg.Properties[backends.PropMessageID] = opts.MessageID
@@ -105,6 +106,12 @@ func (a *QueueAdapter) Close() error {
 }
 
 func pulsarToBackendMessage(msg pulsar.Message) *backends.Message {
+	return pulsarToBackendMessageAt(msg, time.Now())
+}
+
+// pulsarToBackendMessageAt is pulsarToBackendMessage with an explicit clock, so
+// the remaining-TTL arithmetic is testable.
+func pulsarToBackendMessageAt(msg pulsar.Message, now time.Time) *backends.Message {
 	rawProps := msg.Properties()
 	props := make(map[string]any, len(rawProps))
 	for k, v := range rawProps {
@@ -125,9 +132,21 @@ func pulsarToBackendMessage(msg pulsar.Message) *backends.Message {
 	delete(props, backends.PropContentType)
 	// propTTLMs is an xmc-internal transport header (set by Send when --ttl is
 	// given), not application data — strip it so it doesn't leak into
-	// Properties on receive/peek/subscribe (it isn't a remaining-lifetime
-	// value once received, so it wouldn't be meaningful there anyway).
+	// Properties on receive/peek/subscribe. It holds the original TTL; the
+	// remaining lifetime a relay must carry on is that minus the message's age.
+	var ttl int64
+	if raw, ok := props[propTTLMs].(string); ok {
+		if ttlMs, err := strconv.ParseInt(raw, 10, 64); err == nil {
+			ttl = backends.AgedTTL(ttlMs, msg.PublishTime(), now)
+		}
+	}
 	delete(props, propTTLMs)
+	// Creation time: the producer's event time when set (which is what a relay
+	// stores there), else the broker's publish time.
+	ts := msg.EventTime()
+	if ts.IsZero() {
+		ts = msg.PublishTime()
+	}
 	return &backends.Message{
 		Data:          msg.Payload(),
 		Properties:    props,
@@ -136,5 +155,7 @@ func pulsarToBackendMessage(msg pulsar.Message) *backends.Message {
 		ReplyTo:       replyTo,
 		ContentType:   contentType,
 		Key:           msg.Key(),
+		TTL:           ttl,
+		Timestamp:     ts,
 	}
 }

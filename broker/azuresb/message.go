@@ -12,7 +12,7 @@ import (
 	"github.com/makibytes/xmc/broker/backends"
 )
 
-func toSBMessage(data []byte, props map[string]any, messageID, correlationID, replyTo, contentType string, ttl int64) *azservicebus.Message {
+func toSBMessage(data []byte, props map[string]any, messageID, correlationID, replyTo, contentType, subject string, ttl int64) *azservicebus.Message {
 	msg := &azservicebus.Message{
 		Body: data,
 	}
@@ -29,6 +29,9 @@ func toSBMessage(data []byte, props map[string]any, messageID, correlationID, re
 	if contentType != "" {
 		msg.ContentType = &contentType
 	}
+	if subject != "" {
+		msg.Subject = &subject
+	}
 	if ttl > 0 {
 		d := time.Duration(ttl) * time.Millisecond
 		msg.TimeToLive = &d
@@ -44,6 +47,12 @@ func toSBMessage(data []byte, props map[string]any, messageID, correlationID, re
 }
 
 func sbToBackendMessage(msg *azservicebus.ReceivedMessage) *backends.Message {
+	return sbToBackendMessageAt(msg, time.Now())
+}
+
+// sbToBackendMessageAt is sbToBackendMessage with an explicit clock, so the
+// remaining-TTL arithmetic is testable.
+func sbToBackendMessageAt(msg *azservicebus.ReceivedMessage, now time.Time) *backends.Message {
 	result := &backends.Message{
 		Data:             msg.Body,
 		Properties:       make(map[string]any),
@@ -62,6 +71,20 @@ func sbToBackendMessage(msg *azservicebus.ReceivedMessage) *backends.Message {
 	if msg.ContentType != nil {
 		result.ContentType = *msg.ContentType
 	}
+	if msg.Subject != nil {
+		result.Subject = *msg.Subject
+	}
+
+	// Remaining lifetime: ExpiresAt (EnqueuedTime + TimeToLive) is the broker's
+	// own deadline; fall back to the configured TimeToLive. Service Bus reports
+	// a ~10675199-day TimeToLive for messages that never expire, which is "no
+	// TTL", not a deadline to relay.
+	switch {
+	case msg.ExpiresAt != nil && !neverExpires(msg.TimeToLive):
+		result.TTL = backends.RemainingTTL(*msg.ExpiresAt, now)
+	case msg.TimeToLive != nil && !neverExpires(msg.TimeToLive):
+		result.TTL = msg.TimeToLive.Milliseconds()
+	}
 
 	maps.Copy(result.Properties, msg.ApplicationProperties)
 
@@ -76,7 +99,15 @@ func sbToBackendMessage(msg *azservicebus.ReceivedMessage) *backends.Message {
 	}
 	if msg.EnqueuedTime != nil {
 		result.InternalMetadata["enqueued-time"] = msg.EnqueuedTime.String()
+		result.Timestamp = *msg.EnqueuedTime
 	}
 
 	return result
+}
+
+// neverExpires reports whether a Service Bus TimeToLive means "no expiry": the
+// service's default is time.Duration's maximum (~292 years, rendered as
+// 10675199 days), and anything beyond a century is not a real deadline.
+func neverExpires(ttl *time.Duration) bool {
+	return ttl != nil && *ttl > 100*365*24*time.Hour
 }

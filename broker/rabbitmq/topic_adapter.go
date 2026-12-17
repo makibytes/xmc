@@ -86,6 +86,8 @@ func (a *TopicAdapter) Publish(ctx context.Context, opts backends.PublishOptions
 		CorrelationID: opts.CorrelationID,
 		ReplyTo:       opts.ReplyTo,
 		ContentType:   opts.ContentType,
+		Subject:       opts.Subject,
+		Timestamp:     opts.Timestamp,
 		Priority:      uint8(opts.Priority),
 		Durable:       opts.Persistent,
 		TTL:           opts.TTL,
@@ -132,7 +134,7 @@ func (a *TopicAdapter) Subscribe(ctx context.Context, opts backends.SubscribeOpt
 		return nil, backends.ErrNoMessageAvailable
 	}
 
-	return amqpcommon.ConvertAMQPToBackendMessage(message, opts.Verbosity >= backends.VerbosityVerbose), nil
+	return convertMessage(message, opts.Verbosity >= backends.VerbosityVerbose), nil
 }
 
 // subscriptionQueueName derives the backing queue name for a subscription on

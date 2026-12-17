@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"reflect"
 	"runtime"
 	"strings"
 	"testing"
@@ -106,4 +107,118 @@ func TestResolveBridgeTopology(t *testing.T) {
 	if got := resolveBridgeTopology(dual, true, true); !got {
 		t.Error("dual broker with --topic should resolve useTopic = true")
 	}
+}
+
+// A target that fails must fail the bridge. It used to exit 0 and print
+// "Forwarded N message(s)" regardless of what the target did.
+func TestBridgeCommand_TargetExitStatusIsReported(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("command uses a POSIX shell")
+	}
+	msgs := []*backends.Message{{Data: []byte("a")}, {Data: []byte("b")}}
+	mock := &mockQueueBackend{receiveMsgs: msgs}
+	cmd := NewBridgeCommand(mock, nil, true, true)
+	cmd.SetArgs([]string{"src", "--to", "sh -c 'cat >/dev/null; exit 3'", "-n", "2"})
+	cmd.SilenceUsage, cmd.SilenceErrors = true, true
+
+	var err error
+	captureStdout(t, func() { err = cmd.Execute() })
+	if err == nil || !strings.Contains(err.Error(), "exit status 3") {
+		t.Fatalf("expected the target's exit status in the error, got %v", err)
+	}
+}
+
+// A target that dies right away is detected without waiting for a write to fail.
+func TestBridgeCommand_TargetThatDiesImmediatelyFails(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("command uses a POSIX shell")
+	}
+	msgs := make([]*backends.Message, 50)
+	for i := range msgs {
+		msgs[i] = &backends.Message{Data: []byte("x")}
+	}
+	mock := &mockQueueBackend{receiveMsgs: msgs, receiveErr: backends.ErrNoMessageAvailable}
+	cmd := NewBridgeCommand(mock, nil, true, true)
+	cmd.SetArgs([]string{"src", "--to", "sh -c 'exit 4'", "-n", "50"})
+	cmd.SilenceUsage, cmd.SilenceErrors = true, true
+
+	var err error
+	captureStdout(t, func() { err = cmd.Execute() })
+	if err == nil || !strings.Contains(err.Error(), "exit status 4") {
+		t.Fatalf("expected the target's exit status in the error, got %v", err)
+	}
+}
+
+func TestBridgeCommand_RequestsPropertiesFromTheSource(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("command uses a POSIX shell")
+	}
+	mock := &mockQueueBackend{receiveMsgs: []*backends.Message{{Data: []byte("a")}}}
+	cmd := NewBridgeCommand(mock, nil, true, true)
+	cmd.SetArgs([]string{"src", "--to", "sh -c cat", "-n", "1"})
+	captureStdout(t, func() { _ = cmd.Execute() })
+	// The zero value is VerbosityQuiet ("data only"), which a relay must not use.
+	if mock.lastReceiveOpts.Verbosity < backends.VerbosityNormal {
+		t.Errorf("bridge reads with verbosity %v, want at least Normal", mock.lastReceiveOpts.Verbosity)
+	}
+}
+
+// End to end through the real NDJSON wire format: everything the source adapter
+// reported must come out the other end of the pipe unchanged.
+func TestBridgeCommand_RelaysEveryMetadataField(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("command uses a POSIX shell")
+	}
+	var orig backends.Message
+	fillMessage(t, &orig)
+	mock := &mockQueueBackend{receiveMsgs: []*backends.Message{&orig}}
+	cmd := NewBridgeCommand(mock, nil, true, true)
+	cmd.SetArgs([]string{"src", "--to", "sh -c cat", "-n", "1"})
+
+	out := captureStdout(t, func() {
+		if err := cmd.Execute(); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+	})
+
+	line, _, _ := strings.Cut(out, "\n")
+	rec, err := decodeRecord([]byte(line))
+	if err != nil {
+		t.Fatalf("bridge output is not an NDJSON record: %v (%q)", err, line)
+	}
+	got, err := rec.message()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(&orig, got) {
+		t.Errorf("metadata changed in transit:\n sent %+v\n got  %+v", orig, *got)
+	}
+}
+
+func TestRecoverUndelivered(t *testing.T) {
+	data := []byte(`{"data":"a"}` + "\n" + `{"data":"b"}` + "\n" + `{"data":"c"}` + "\n")
+	first := len(`{"data":"a"}` + "\n")
+
+	t.Run("nothing accepted: everything is recovered", func(t *testing.T) {
+		var out, errw strings.Builder
+		if n := recoverUndelivered(&out, &errw, data, 0); n != 3 || out.String() != string(data) {
+			t.Errorf("n=%d out=%q", n, out.String())
+		}
+		if !strings.Contains(errw.String(), "send --ndjson") {
+			t.Errorf("operator hint missing: %q", errw.String())
+		}
+	})
+	t.Run("whole records accepted are not repeated", func(t *testing.T) {
+		var out, errw strings.Builder
+		if n := recoverUndelivered(&out, &errw, data, first); n != 2 || out.String() != string(data[first:]) {
+			t.Errorf("n=%d out=%q", n, out.String())
+		}
+	})
+	t.Run("a half-written record is recovered whole", func(t *testing.T) {
+		var out, errw strings.Builder
+		n := recoverUndelivered(&out, &errw, data, first+5) // cut inside record b
+		if n != 2 || out.String() != string(data[first:]) {
+			t.Errorf("n=%d out=%q", n, out.String())
+		}
+	})
 }

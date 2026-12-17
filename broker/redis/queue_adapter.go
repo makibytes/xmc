@@ -39,7 +39,7 @@ func (a *QueueAdapter) Send(ctx context.Context, opts backends.SendOptions) erro
 	}
 
 	fields := buildFields(opts.Message, opts.Properties,
-		opts.MessageID, opts.CorrelationID, opts.ReplyTo, opts.ContentType)
+		opts.MessageID, opts.CorrelationID, opts.ReplyTo, opts.ContentType, opts.Key)
 
 	return a.client.XAdd(ctx, &redis.XAddArgs{
 		Stream: opts.Queue,

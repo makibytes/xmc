@@ -235,6 +235,12 @@ func (a *TopicAdapter) Close() error {
 }
 
 func convertKafkaToBackendMessage(msg *kafka.Message, withMetadata bool) *backends.Message {
+	return convertKafkaToBackendMessageAt(msg, withMetadata, time.Now())
+}
+
+// convertKafkaToBackendMessageAt is convertKafkaToBackendMessage with an
+// explicit clock, so the remaining-TTL arithmetic is testable.
+func convertKafkaToBackendMessageAt(msg *kafka.Message, withMetadata bool, now time.Time) *backends.Message {
 	result := &backends.Message{
 		Data:       msg.Value,
 		Key:        string(msg.Key),
@@ -257,8 +263,21 @@ func convertKafkaToBackendMessage(msg *kafka.Message, withMetadata bool) *backen
 	extract(backends.PropReplyTo, &result.ReplyTo)
 	// propTTL is an xmc-internal transport header (set by Publish when --ttl is
 	// given), not application data — strip it so it doesn't leak into
-	// Properties on receive/subscribe.
+	// Properties on receive/subscribe. Kafka itself has no per-record expiry, so
+	// the header holds the original TTL; the remaining lifetime is that minus
+	// the record's age (its timestamp), which is what a relay must carry on.
+	if raw, ok := result.Properties[propTTL].(string); ok {
+		if ttlMs, err := strconv.ParseInt(raw, 10, 64); err == nil {
+			result.TTL = backends.AgedTTL(ttlMs, msg.Time, now)
+		}
+	}
 	delete(result.Properties, propTTL)
+
+	// The record time is informational on the way out. It is deliberately never
+	// written back by Publish: Kafka retention is judged by record timestamp, so
+	// relaying an old record's CreateTime into a short-retention topic would get
+	// it deleted at the next retention sweep.
+	result.Timestamp = msg.Time
 
 	// Kafka has no server-assigned message ID; the broker-assigned identity of
 	// a record is its coordinate. Back-fill when the sender set none.

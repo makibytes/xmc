@@ -55,9 +55,7 @@ func (a *TopicAdapter) Publish(_ context.Context, opts backends.PublishOptions) 
 	if opts.ContentType != "" {
 		msg.Header.Set(backends.PropContentType, opts.ContentType)
 	}
-	for k, v := range backends.StringifyProps(opts.Properties) {
-		msg.Header.Set(k, v)
-	}
+	setProperties(msg.Header, opts.Properties)
 
 	return a.nc.PublishMsg(msg)
 }

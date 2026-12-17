@@ -30,6 +30,7 @@ When you want to pre-create topology explicitly:
 - `publish <address> "msg"` → MULTICAST (fan-out, all subscribers)
 - Override with `--anycast` or `--multicast` flags
 - The same address can host both; routing type is chosen per-message via the command used
+- Metadata: `-K <key>` is the AMQP `group-id` (Artemis message grouping — one key, one consumer; very many distinct keys grow broker memory), `--subject` is the AMQP `subject` (JMSType), `-E` TTL is relayed as the *remaining* lifetime
 - Queues are bound to addresses; persistent queues store their type (ANYCASE or MULTICAST)
 - If a message is sent to an address that has no queues Artemis automatically creates one with the same name as the address
 

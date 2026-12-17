@@ -60,7 +60,7 @@ both in both directions.
 ## Metadata Field Mapping
 
 xmc's canonical `Message` fields (`MessageID`, `CorrelationID`, `ReplyTo`, `ContentType`,
-plus `Priority`/`Persistent`/`TTL`/`Key`) are mapped **native-first**: whenever a broker's
+plus `Subject`/`Priority`/`Persistent`/`TTL`/`Key`/`Timestamp`) are mapped **native-first**: whenever a broker's
 wire protocol has a dedicated slot for a field, the adapter maps to/from that slot. The
 `PropContentType`/`PropCorrelationID`/`PropMessageID`/`PropReplyTo` keys
 (`broker/backends/properties.go`) exist only as the interchange convention for brokers
@@ -69,15 +69,36 @@ update it when adding a broker or a new canonical field.
 
 | Field | Artemis / RabbitMQ (AMQP) | IBM MQ | Azure SB | Kafka / Pulsar / NATS / Redis / Google / AWS | MQTT |
 | --- | --- | --- | --- | --- | --- |
-| MessageID | native `Properties.MessageID` | native `MQMD.MsgId` | native `MessageID` | `PropMessageID` (no native slot) | user property `message-id` (MQTT 5; no native slot) |
+| MessageID | native `Properties.MessageID` | native `MQMD.MsgId` (24 bytes; a longer ID is cut there and carried in full as a `PropMessageID` property) | native `MessageID` | `PropMessageID` (no native slot) | user property `message-id` (MQTT 5; no native slot) |
 | MessageID back-fill (sender set none) | — (broker adds no wire ID) | queue manager always assigns `MsgId` | broker `SequenceNumber` | server ID (Google/AWS/Pulsar), stream entry ID (Redis), `stream:seq` (NATS), `topic:partition:offset` (Kafka) | — |
-| CorrelationID | native `Properties.CorrelationID` | native `MQMD.CorrelId` | native `CorrelationID` | `PropCorrelationID` | native correlation data (MQTT 5) |
+| CorrelationID | native `Properties.CorrelationID` | native `MQMD.CorrelId` (same 24-byte rule) | native `CorrelationID` | `PropCorrelationID` | native correlation data (MQTT 5) |
 | ReplyTo | native `Properties.ReplyTo` | native `MQMD.ReplyToQ` | native `ReplyTo` | `PropReplyTo` | native response topic (MQTT 5) |
 | ContentType | native `Properties.ContentType` | message-handle property under `PropContentType` (MQMD has no content-type slot) | native `ContentType` | `PropContentType` | native content type (MQTT 5) |
-| Priority | native `Header.Priority` | native `MQMD.Priority` | unsupported | unsupported | unsupported |
-| Persistent | native `Header.Durable` | native `MQMD.Persistence` | unsupported | unsupported | Yes (QoS 1, protocol-level, not a `Message` field) |
-| TTL | AMQP header | native `MQMD.Expiry` | native `TimeToLive` | internal transport header, Kafka/Pulsar only (stripped back out on receive, not user-visible); unsupported elsewhere | native message expiry (MQTT 5, seconds) |
-| Key (partition/ordering) | n/a | n/a | n/a | native on Kafka/Pulsar; Google `OrderingKey`; AWS `MessageGroupId` (FIFO only, explicit `--message-group-id` wins); dropped on NATS/Redis | n/a |
+| Subject (JMSType) | native `Properties.Subject` | — | native `Subject` | — (dropped) | — (dropped) |
+| Priority | native `Header.Priority` | native `MQMD.Priority` | — | — | — |
+| Persistent | native `Header.Durable` | native `MQMD.Persistence` | — | — | Yes (QoS 1, protocol-level, not a `Message` field) |
+| TTL (remaining ms) | read: `absolute-expiry-time` − now, else header `ttl` (the brokers do not age it, see below); write: header TTL | native `MQMD.Expiry` (remaining time on get) | native `TimeToLive` (read: `ExpiresAt` − now) | Kafka/Pulsar: internal `ttl`/`ttl-ms` header holding the original TTL, read back as TTL minus the record's age (the header is stripped from user properties); unsupported elsewhere | native message expiry (MQTT 5, seconds; the broker decrements it) |
+| Key (partition/ordering) | Artemis: native `Properties.GroupID` (message grouping); RabbitMQ: not mapped (the topic adapter already uses a key as routing key) | n/a | n/a | native on Kafka/Pulsar; Google `OrderingKey`; AWS `MessageGroupId` (FIFO only, explicit `--message-group-id` wins); Redis: stream field `key` (no routing); dropped on NATS | n/a |
+| Timestamp (origin time) | read+write: `Properties.CreationTime` | read: `PutDateTime` | read: `EnqueuedTime` | read: Kafka record time, Pulsar event time (else publish time), Google publish time, SQS `SentTimestamp`, NATS stream time, Redis entry ID; write: Pulsar event time only | — |
+
+Priority and Persistent exist only on the AMQP brokers and IBM MQ. For every other
+source `Message.Priority` is unset (nil, which is not priority 0): a relay then sends
+the default priority 4 instead of demoting the message to the lowest level.
+
+TTL is the **remaining** lifetime in milliseconds at receive time, so a relayed message
+keeps its original deadline instead of getting a fresh one. A message that is about to
+expire is relayed with 1 ms, never with "no expiry".
+
+The remainder is only as accurate as what the source broker reports. IBM MQ, Azure,
+MQTT 5, Kafka and Pulsar (via record age) report it. **Artemis and RabbitMQ do not**: AMQP
+defines the header TTL as per-hop and neither broker ages it while a message waits, so a
+message sent with `send -E 5m` still reads as 5 minutes after sitting in the queue for
+four, and a relay re-arms the full TTL. Only a message whose producer also set the AMQP
+`absolute-expiry-time` property (e.g. Qpid JMS clients) relays its true deadline.
+
+Timestamp is deliberately not written to Kafka: retention is judged by record
+timestamp, so relaying an old record's creation time into a short-retention topic would
+get it deleted at the next retention sweep.
 
 When the sender sets no message ID, read commands back-fill `MessageID` with the
 broker-assigned identity per the back-fill row above — a sender-set ID always wins, and
@@ -89,7 +110,10 @@ and MQTT have no back-fill because those brokers put no server-assigned ID on th
 ordered delivery; subscriptions created by older versions keep unordered delivery — the
 flag is immutable) and to AWS `MessageGroupId` on FIFO queues/topics only (`--message-group-id`
 takes precedence; on standard queues the key is dropped as before). Both map back to
-`Key` on receive.
+`Key` on receive. On Artemis the key becomes the AMQP `group-id`, which switches on
+Artemis message grouping (all messages of one key go to the same consumer); Artemis
+remembers every distinct group, so relaying a very high-cardinality key space (millions
+of distinct keys) grows broker memory.
 
 ## Traditional Message Brokers
 

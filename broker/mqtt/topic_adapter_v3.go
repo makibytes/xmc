@@ -30,7 +30,7 @@ func NewTopicAdapterV3(args ConnArguments) (*TopicAdapterV3, error) {
 // retain flag.
 func (a *TopicAdapterV3) Publish(_ context.Context, opts backends.PublishOptions) error {
 	if err := rejectV3Metadata(len(opts.Properties) > 0, opts.MessageID, opts.CorrelationID,
-		opts.ReplyTo, opts.ContentType, opts.TTL); err != nil {
+		opts.ReplyTo, opts.ContentType, opts.Subject, opts.TTL); err != nil {
 		return err
 	}
 	retain := opts.Extra["retain"] == "true"

@@ -62,8 +62,8 @@ func ConnectV3(args ConnArguments) (pahomqtt.Client, error) {
 // rejectV3Metadata fails a v3 send/publish that carries metadata the MQTT
 // 3.1.1 protocol cannot represent, instead of silently dropping it. The
 // default MQTT 5 adapters carry all of these natively.
-func rejectV3Metadata(hasProps bool, messageID, correlationID, replyTo, contentType string, ttl int64) error {
-	if hasProps || messageID != "" || correlationID != "" || replyTo != "" || contentType != "" || ttl > 0 {
+func rejectV3Metadata(hasProps bool, messageID, correlationID, replyTo, contentType, subject string, ttl int64) error {
+	if hasProps || messageID != "" || correlationID != "" || replyTo != "" || contentType != "" || subject != "" || ttl > 0 {
 		return fmt.Errorf("application properties and metadata require MQTT 5; remove --mqtt-version 3 or drop the metadata flags")
 	}
 	return nil

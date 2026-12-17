@@ -54,6 +54,7 @@ func doPublish(cmd *cobra.Command, args []string, backend backends.TopicBackend,
 			CorrelationID: pf.correlationID,
 			ReplyTo:       pf.replyTo,
 			ContentType:   pf.contentType,
+			Subject:       pf.subject,
 			Priority:      pf.priority,
 			Persistent:    pf.persistent,
 			TTL:           pf.ttl,
@@ -62,25 +63,11 @@ func doPublish(cmd *cobra.Command, args []string, backend backends.TopicBackend,
 	}
 
 	emitRecord := func(ctx context.Context, rec messageRecord) error {
-		data, err := rec.payload()
+		opts, err := pf.recordPublishOptions(topic, rec, extra)
 		if err != nil {
 			return err
 		}
-		return backend.Publish(ctx, backends.PublishOptions{
-			Topic:         topic,
-			Message:       data,
-			Key:           pf.resolveKey(rec.Key),
-			Properties:    rec.Properties,
-			MessageID:     rec.MessageID,
-			CorrelationID: rec.CorrelationID,
-			ReplyTo:       rec.ReplyTo,
-			ContentType:   rec.ContentType,
-			Priority:      rec.Priority,
-			Persistent:    rec.Persistent,
-			// See cmd/send.go's emitRecord: messageRecord has no TTL field, so
-			// --ndjson publishes fall back to the --ttl flag as a per-batch default.
-			TTL: pf.ttl,
-		})
+		return backend.Publish(ctx, opts)
 	}
 
 	// Reconstruct args so that readCommandMessage sees args[1] as the message.

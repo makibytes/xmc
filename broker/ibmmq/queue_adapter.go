@@ -99,7 +99,8 @@ func convertMQMDToBackendMessage(md *ibmmq.MQMD, data []byte, msgHandle ibmmq.MQ
 		result.ReplyTo = strings.TrimSpace(md.ReplyToQ)
 	}
 
-	result.Priority = int(md.Priority)
+	priority := int(md.Priority)
+	result.Priority = &priority
 	result.Persistent = md.Persistence == int32(ibmmq.MQPER_PERSISTENT)
 
 	// Extract properties from message handle
@@ -136,6 +137,30 @@ func convertMQMDToBackendMessage(md *ibmmq.MQMD, data []byte, msgHandle ibmmq.MQ
 		}
 		delete(result.Properties, backends.PropContentType)
 	}
+
+	// An ID longer than the 24-byte MQMD field was shortened there and carried in
+	// full as a property (see send.go); restore it. Only a property that is
+	// exactly the source of the MQMD field counts, so a user's own "message-id"
+	// property is left alone.
+	if v, ok := result.Properties[backends.PropMessageID].(string); ok {
+		if full, spilled := fullMQID(result.MessageID, v); spilled {
+			result.MessageID = full
+			delete(result.Properties, backends.PropMessageID)
+		}
+	}
+	if v, ok := result.Properties[backends.PropCorrelationID].(string); ok {
+		if full, spilled := fullMQID(result.CorrelationID, v); spilled {
+			result.CorrelationID = full
+			delete(result.Properties, backends.PropCorrelationID)
+		}
+	}
+
+	// MQGET returns the remaining lifetime in MQMD.Expiry (tenths of a second;
+	// MQEI_UNLIMITED = -1), which is what a relay must carry on.
+	if md.Expiry > 0 {
+		result.TTL = int64(md.Expiry) * 100
+	}
+	result.Timestamp = md.PutDateTime
 
 	// Add internal metadata for verbose display
 	if withMetadata {

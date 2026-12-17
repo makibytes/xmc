@@ -209,36 +209,20 @@ func doForward(cmd *cobra.Command, args []string, queueBackend backends.QueueBac
 	}
 
 	// writeFn abstracts over Send (queue) / Publish (topic) for the destination.
+	// Message.SendOptions/PublishOptions carry every metadata field, so forward
+	// cannot drift from move and the NDJSON import (backends/metadata.go).
 	var writeFn func(ctx context.Context, body []byte, src *backends.Message) error
 	if toTopic {
 		writeFn = func(ctx context.Context, body []byte, src *backends.Message) error {
-			return topicBackend.Publish(ctx, backends.PublishOptions{
-				Topic:         destination,
-				Message:       body,
-				Key:           src.Key,
-				Properties:    src.Properties,
-				MessageID:     src.MessageID,
-				CorrelationID: src.CorrelationID,
-				ReplyTo:       src.ReplyTo,
-				ContentType:   src.ContentType,
-				Priority:      src.Priority,
-				Persistent:    src.Persistent,
-			})
+			opts := src.PublishOptions(destination)
+			opts.Message = body // may have been rewritten by -x/--command
+			return topicBackend.Publish(ctx, opts)
 		}
 	} else {
 		writeFn = func(ctx context.Context, body []byte, src *backends.Message) error {
-			return queueBackend.Send(ctx, backends.SendOptions{
-				Queue:         destination,
-				Message:       body,
-				Key:           src.Key,
-				Properties:    src.Properties,
-				MessageID:     src.MessageID,
-				CorrelationID: src.CorrelationID,
-				ReplyTo:       src.ReplyTo,
-				ContentType:   src.ContentType,
-				Priority:      src.Priority,
-				Persistent:    src.Persistent,
-			})
+			opts := src.SendOptions(destination)
+			opts.Message = body
+			return queueBackend.Send(ctx, opts)
 		}
 	}
 

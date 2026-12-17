@@ -321,7 +321,7 @@ type mgmtMessage struct {
 		CorrelationID string         `json:"correlation_id"`
 		ReplyTo       string         `json:"reply_to"`
 		ContentType   string         `json:"content_type"`
-		Priority      uint8          `json:"priority"`
+		Priority      *uint8         `json:"priority"` // absent when the publisher set none
 		Headers       map[string]any `json:"headers"`
 	} `json:"properties"`
 }
@@ -356,15 +356,19 @@ func peekQueueMessages(args ManagementArgs, queueAddr string, count int) ([]back
 		}
 		props := make(map[string]any, len(m.Properties.Headers))
 		maps.Copy(props, m.Properties.Headers)
-		msgs = append(msgs, backends.Message{
+		msg := backends.Message{
 			Data:          data,
 			MessageID:     m.Properties.MessageID,
 			CorrelationID: m.Properties.CorrelationID,
 			ReplyTo:       m.Properties.ReplyTo,
 			ContentType:   m.Properties.ContentType,
-			Priority:      int(m.Properties.Priority),
 			Properties:    props,
-		})
+		}
+		if m.Properties.Priority != nil {
+			p := int(*m.Properties.Priority)
+			msg.Priority = &p
+		}
+		msgs = append(msgs, msg)
 	}
 	return msgs, nil
 }
