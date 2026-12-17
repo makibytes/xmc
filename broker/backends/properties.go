@@ -35,7 +35,10 @@ const (
 // ADDING A METADATA FIELD: add it to Message, SendOptions and PublishOptions,
 // wire it in Message.SendOptions/PublishOptions (metadata.go) and in cmd's
 // messageRecord (ndjson.go: struct, newMessageRecord, message()), then map it in
-// each adapter that has a native slot. Unit tests fail until the relay path
+// each adapter that has a native slot, and declare it in capabilities.go (a
+// Field plus the Caps* of every flavour that stores/reports it; regenerate the
+// docs matrix with `go test ./broker/backends -run CapabilityMatrix -update`).
+// Unit tests fail until the relay path
 // (forward, move, bridge/--ndjson) carries it: metadata_test.go and
 // cmd/ndjson_metadata_test.go reflect over the fields. Fields a broker cannot
 // represent must stay zero on receive (Priority is a pointer for that reason:

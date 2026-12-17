@@ -28,11 +28,11 @@ func GetRootCommand() *cobra.Command {
 	})
 
 	return cmd.NewRootCommand(cmd.BrokerSpec{
-		Use:              "kmc",
-		Short:            "Apache Kafka Messaging Client",
-		Long:             "Command-line interface for Apache Kafka messaging",
-		AIContext:        AIDoc("kafka"),
-		UnsupportedFlags: []string{"priority", "persistent", "selector"},
+		Use:          "kmc",
+		Short:        "Apache Kafka Messaging Client",
+		Long:         "Command-line interface for Apache Kafka messaging",
+		AIContext:    AIDoc("kafka"),
+		Capabilities: &backends.CapsKafka,
 		ConsumeFlags: func(c *cobra.Command) {
 			c.Flags().Int("partition", -1, "Read from a specific partition (disables consumer group)")
 			c.Flags().String("offset", "", "Start offset: earliest, latest, or a number (requires --partition)")

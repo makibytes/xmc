@@ -14,13 +14,14 @@ import (
 type fakePulsarMsg struct {
 	pulsar.Message
 	props   map[string]string
+	key     string
 	publish time.Time
 	event   time.Time
 }
 
 func (f fakePulsarMsg) Properties() map[string]string { return f.props }
 func (f fakePulsarMsg) Payload() []byte               { return []byte("x") }
-func (f fakePulsarMsg) Key() string                   { return "" }
+func (f fakePulsarMsg) Key() string                   { return f.key }
 func (f fakePulsarMsg) PublishTime() time.Time        { return f.publish }
 func (f fakePulsarMsg) EventTime() time.Time          { return f.event }
 

@@ -21,6 +21,9 @@ type SendArguments struct {
 	GroupID       string    // AMQP group-id: Artemis message grouping, carries the canonical message Key
 	Timestamp     time.Time // AMQP creation-time
 	TTL           int64     // Time-to-live in milliseconds
+	// NoAbsoluteExpiry sends the header TTL only (--no-absolute-expiry); see
+	// amqpcommon.MessageArgs.NoAbsoluteExpiry for why Artemis needs the switch.
+	NoAbsoluteExpiry bool
 }
 
 // ReceiveArguments holds the parameters for receiving a message from Artemis.

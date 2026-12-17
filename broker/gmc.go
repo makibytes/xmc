@@ -18,11 +18,11 @@ func GetRootCommand() *cobra.Command {
 	var connArgs gcppkg.ConnArguments
 
 	return cmd.NewRootCommand(cmd.BrokerSpec{
-		Use:              "gmc",
-		Short:            "Google Pub/Sub Messaging Client",
-		Long:             "Command-line interface for Google Cloud Pub/Sub messaging",
-		AIContext:        AIDoc("google"),
-		UnsupportedFlags: []string{"ttl", "priority", "persistent", "selector"},
+		Use:          "gmc",
+		Short:        "Google Pub/Sub Messaging Client",
+		Long:         "Command-line interface for Google Cloud Pub/Sub messaging",
+		AIContext:    AIDoc("google"),
+		Capabilities: &backends.CapsGoogle,
 		ConsumeFlags: func(c *cobra.Command) {
 			c.Flags().String("subscription", "", "Named subscription override for receive/subscribe")
 		},

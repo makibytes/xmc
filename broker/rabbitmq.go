@@ -21,10 +21,11 @@ func GetRootCommand() *cobra.Command {
 	mgmtArgs := func() rabbitmq.ManagementArgs { return rabbitmq.ManagementFor(connArgs) }
 
 	return cmd.NewRootCommand(cmd.BrokerSpec{
-		Use:       "rmc",
-		Short:     "RabbitMQ Messaging Client",
-		Long:      "Command-line interface for RabbitMQ messaging (AMQP 1.0)",
-		AIContext: AIDoc("rabbitmq"),
+		Use:          "rmc",
+		Capabilities: &backends.CapsRabbitMQ,
+		Short:        "RabbitMQ Messaging Client",
+		Long:         "Command-line interface for RabbitMQ messaging (AMQP 1.0)",
+		AIContext:    AIDoc("rabbitmq"),
 		ResolveTarget: func(t cmd.TargetSpec) (string, error) {
 			return rabbitmq.ResolveTarget(t.IsTopic, t.To, t.Exchange, t.Queue)
 		},

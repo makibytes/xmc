@@ -19,11 +19,11 @@ func GetRootCommand() *cobra.Command {
 	var maxLen int64
 
 	return cmd.NewRootCommand(cmd.BrokerSpec{
-		Use:              "redmc",
-		Short:            "Redis Messaging Client",
-		Long:             "Command-line interface for Redis messaging (Streams)",
-		AIContext:        AIDoc("redis"),
-		UnsupportedFlags: []string{"ttl", "priority", "persistent", "selector"},
+		Use:          "redmc",
+		Short:        "Redis Messaging Client",
+		Long:         "Command-line interface for Redis messaging (Streams)",
+		AIContext:    AIDoc("redis"),
+		Capabilities: &backends.CapsRedis,
 		ResolveTarget: func(t cmd.TargetSpec) (string, error) {
 			return redispkg.ResolveTarget(t.IsTopic, t.To, prefix)
 		},

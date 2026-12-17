@@ -53,6 +53,8 @@ func (a *TopicAdapter) Publish(ctx context.Context, opts backends.PublishOptions
 		Durable:       opts.Persistent,
 		Multicast:     multicast,
 		TTL:           opts.TTL,
+
+		NoAbsoluteExpiry: opts.Extra["no-absolute-expiry"] == "true",
 	}
 
 	return SendMessage(ctx, a.session, &a.sendCache, args)

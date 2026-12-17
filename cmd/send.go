@@ -64,11 +64,13 @@ func doSend(cmd *cobra.Command, args []string, backend backends.QueueBackend, re
 		})
 	}
 
+	dropped := newDropNotifier(cmd.Context(), false)
 	emitRecord := func(ctx context.Context, rec messageRecord) error {
 		opts, err := pf.recordSendOptions(queue, rec, extra)
 		if err != nil {
 			return err
 		}
+		dropped.note(backends.SendOptionsFields(opts))
 		return backend.Send(ctx, opts)
 	}
 

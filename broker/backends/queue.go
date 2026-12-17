@@ -46,8 +46,9 @@ type Message struct {
 	// time (0 = no expiry known). Relays pass it on so a message cannot
 	// outlive its original deadline by crossing a broker boundary. It is only
 	// as accurate as the source: AMQP brokers (Artemis, RabbitMQ) do not age
-	// the header TTL while a message waits, so unless the sender also set an
-	// absolute-expiry-time this is the original TTL, re-armed by the relay.
+	// the header TTL while a message waits, so it is exact only for messages
+	// that carry an absolute-expiry-time (xmc sends one); otherwise it is the
+	// original TTL, re-armed by the relay.
 	TTL int64
 	// Timestamp is the best available creation/publish time of the message
 	// (zero when the source exposes none).

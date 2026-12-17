@@ -3,8 +3,10 @@ package cmd
 import (
 	"cmp"
 	"context"
+	"fmt"
 	"io"
 	"maps"
+	"os"
 	"time"
 
 	"github.com/makibytes/xmc/broker/backends"
@@ -47,6 +49,10 @@ type produceFlags struct {
 	ndjson        bool
 	properties    map[string]any
 	limiter       *rateLimiter
+
+	// ack, when set (a bridge started this command and asked for it), receives
+	// one confirmation line per stored NDJSON record, see bridgeAckEnv.
+	ack io.Writer
 
 	// set records which metadata flags the user passed explicitly. With
 	// --ndjson an unset flag must not override a record's own value, and a
@@ -98,6 +104,9 @@ func parseProduceFlags(cmd *cobra.Command) (produceFlags, error) {
 	pf.set.replyTo = cmd.Flags().Changed("reply-to")
 	pf.set.subject = cmd.Flags().Changed("subject")
 	pf.set.priority = cmd.Flags().Changed("priority")
+	if pf.ndjson && os.Getenv(bridgeAckEnv) == "1" {
+		pf.ack = cmd.OutOrStdout()
+	}
 	return pf, nil
 }
 
@@ -174,6 +183,14 @@ func (pf produceFlags) resolveKey(recordKey string) string {
 	return cmp.Or(recordKey, pf.key)
 }
 
+// sendAck writes one confirmation line of the bridge protocol: the number of
+// records stored so far. A no-op unless a bridge asked for confirmations.
+func (pf produceFlags) sendAck(stored int) {
+	if pf.ack != nil {
+		_, _ = fmt.Fprintf(pf.ack, "%s%d\n", bridgeAckPrefix, stored)
+	}
+}
+
 // emitter is a function that sends a single message payload to the broker.
 type emitter func(ctx context.Context, data []byte) error
 
@@ -188,11 +205,22 @@ func runProduce(ctx context.Context, input io.Reader, args []string, pf produceF
 	emit emitter, emitRecord emitterFromRecord, verb string,
 ) error {
 	if pf.ndjson {
+		// Under a bridge: say hello first (it waits for it before it reads a
+		// single message from the source), then confirm every record the broker
+		// accepted, cumulatively, so a failure leaves the bridge knowing exactly
+		// which records it must hand back instead of losing them.
+		pf.sendAck(0)
+		stored := 0
 		sent, err := forEachRecord(input, func(rec messageRecord) error {
 			if err := pf.limiter.wait(ctx); err != nil {
 				return err
 			}
-			return emitRecord(ctx, rec)
+			if err := emitRecord(ctx, rec); err != nil {
+				return err
+			}
+			stored++
+			pf.sendAck(stored)
+			return nil
 		})
 		if err != nil {
 			return err

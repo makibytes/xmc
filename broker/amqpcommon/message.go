@@ -1,6 +1,7 @@
 package amqpcommon
 
 import (
+	"encoding/hex"
 	"fmt"
 	"time"
 
@@ -23,7 +24,15 @@ type MessageArgs struct {
 	Priority      uint8
 	Durable       bool
 	TTL           int64 // milliseconds, 0 = no expiry
-	Properties    map[string]any
+	// NoAbsoluteExpiry leaves properties.absolute-expiry-time unset and sends
+	// the header TTL alone. By default a TTL is sent as both (what Qpid JMS
+	// does), because brokers do not age the header TTL while a message waits:
+	// only the absolute time lets a later reader — a relay, a JMS consumer —
+	// see the real deadline. The catch is Artemis, which expires on the absolute
+	// time using the *producer's* clock, so a producer clock running behind by
+	// more than the TTL gets its messages expired on arrival.
+	NoAbsoluteExpiry bool
+	Properties       map[string]any
 }
 
 // BuildMessage constructs an AMQP 1.0 message, mapping the metadata fields to
@@ -31,6 +40,12 @@ type MessageArgs struct {
 // backends/properties.go). Unset fields are omitted from the wire entirely
 // instead of being transmitted as empty strings.
 func BuildMessage(args MessageArgs) *amqp.Message {
+	return buildMessageAt(args, time.Now())
+}
+
+// buildMessageAt is BuildMessage with an explicit clock, so the absolute
+// expiry arithmetic is testable.
+func buildMessageAt(args MessageArgs, now time.Time) *amqp.Message {
 	message := amqp.NewMessage(args.Payload)
 	message.Header = &amqp.MessageHeader{
 		Durable:  args.Durable,
@@ -68,6 +83,11 @@ func BuildMessage(args MessageArgs) *amqp.Message {
 	}
 	if !args.CreationTime.IsZero() {
 		props.CreationTime = &args.CreationTime
+		hasProps = true
+	}
+	if args.TTL > 0 && !args.NoAbsoluteExpiry {
+		expiry := now.Add(time.Duration(args.TTL) * time.Millisecond)
+		props.AbsoluteExpiryTime = &expiry
 		hasProps = true
 	}
 	if hasProps {
@@ -109,10 +129,10 @@ func convertAMQPToBackendMessage(msg *amqp.Message, withMetadata bool, now time.
 
 	if msg.Properties != nil {
 		if msg.Properties.MessageID != nil {
-			result.MessageID = fmt.Sprintf("%v", msg.Properties.MessageID)
+			result.MessageID = IDString(msg.Properties.MessageID)
 		}
 		if msg.Properties.CorrelationID != nil {
-			result.CorrelationID = fmt.Sprintf("%v", msg.Properties.CorrelationID)
+			result.CorrelationID = IDString(msg.Properties.CorrelationID)
 		}
 		if msg.Properties.ReplyTo != nil {
 			result.ReplyTo = *msg.Properties.ReplyTo
@@ -135,12 +155,13 @@ func convertAMQPToBackendMessage(msg *amqp.Message, withMetadata bool, now time.
 		}
 	}
 
-	// Remaining lifetime: an absolute expiry is authoritative (it is what
-	// brokers that honour it, e.g. Artemis, expire on); otherwise the header
-	// TTL as delivered. Artemis and RabbitMQ do not age that header while the
-	// message waits (verified: still the full TTL after 20 s in the queue), so
-	// without an absolute expiry this is the original TTL, not the remainder —
-	// AMQP defines the header TTL as per-hop.
+	// Remaining lifetime: an absolute expiry is authoritative (Artemis expires
+	// on it); otherwise the header TTL as delivered. Artemis and RabbitMQ do
+	// not age that header while the message waits (verified: still the full TTL
+	// after 20 s in the queue), so without an absolute expiry this is the
+	// original TTL, not the remainder — AMQP defines the header TTL as per-hop.
+	// xmc sends both (see MessageArgs.NoAbsoluteExpiry), so its own messages
+	// report the true remainder.
 	if msg.Properties != nil && msg.Properties.AbsoluteExpiryTime != nil && !msg.Properties.AbsoluteExpiryTime.IsZero() {
 		result.TTL = backends.RemainingTTL(*msg.Properties.AbsoluteExpiryTime, now)
 	} else if msg.Header != nil && msg.Header.TTL > 0 {
@@ -160,4 +181,29 @@ func convertAMQPToBackendMessage(msg *amqp.Message, withMetadata bool, now time.
 	}
 
 	return result
+}
+
+// IDString renders an AMQP message-id / correlation-id as text. The wire type
+// is any of string, ulong, uuid or binary; fmt's %v printed a binary ID as a
+// list of byte values ("[12 34 255]"), which is neither readable nor usable as
+// an ID on the next hop. Binary IDs follow the IBM MQ adapter's policy:
+// printable ASCII stays text, anything else becomes hex.
+func IDString(id any) string {
+	switch v := id.(type) {
+	case nil:
+		return ""
+	case string:
+		return v
+	case []byte:
+		for _, b := range v {
+			if b < 0x20 || b > 0x7e {
+				return hex.EncodeToString(v)
+			}
+		}
+		return string(v)
+	case amqp.UUID:
+		return v.String()
+	default: // ulong and anything a future decoder adds
+		return fmt.Sprintf("%v", v)
+	}
 }

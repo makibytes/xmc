@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"time"
 
 	"github.com/makibytes/xmc/broker/backends"
@@ -85,11 +86,12 @@ type BrokerSpec struct {
 	// ANYCAST/MULTICAST, JetStream streams, etc.).
 	AIContext string
 
-	// UnsupportedFlags lists shared per-message flag names (e.g. "ttl",
-	// "priority", "selector") that this broker's adapters silently ignore
-	// because the protocol has no equivalent. When the user explicitly sets
-	// one, a note is printed to stderr so the no-op isn't silent.
-	UnsupportedFlags []string
+	// Capabilities declares which optional metadata the broker stores and
+	// reports (backends.Caps*). It drives the stderr note when the user
+	// explicitly sets a flag the broker ignores (--priority on Kafka, ...) and
+	// when imported NDJSON records carry a field the target cannot store, so
+	// neither is a silent no-op. nil = undeclared: no notes (tests, fakes).
+	Capabilities *backends.Capabilities
 }
 
 // NewRootCommand builds the full CLI command tree from a BrokerSpec. It
@@ -100,12 +102,30 @@ func NewRootCommand(spec BrokerSpec) *cobra.Command {
 		Use:   spec.Use,
 		Short: spec.Short,
 		Long:  spec.Long,
-		PersistentPreRun: func(cmd *cobra.Command, _ []string) {
+		// main prints the returned error once; cobra's own copy would repeat it.
+		SilenceErrors: true,
+		PersistentPreRunE: func(cmd *cobra.Command, _ []string) error {
 			if verbose, _ := cmd.Flags().GetBool("verbose"); verbose {
 				log.IsVerbose = true
 			}
 			applyConfigFallback(cmd)
-			warnUnsupportedFlags(cmd, spec.UnsupportedFlags)
+			if spec.Capabilities != nil {
+				cmd.SetContext(withCapabilities(cmd.Context(), *spec.Capabilities))
+				warnUnsupportedFlags(cmd, *spec.Capabilities)
+			}
+
+			// Usage text helps with a mistyped command line, not with a runtime
+			// failure (an unreachable broker, a rejected message). Cobra checks
+			// required flags only after this hook, so do that here first: those
+			// errors keep their usage, everything RunE returns from now on doesn't.
+			if err := cmd.ValidateRequiredFlags(); err != nil {
+				return err
+			}
+			if err := cmd.ValidateFlagGroups(); err != nil {
+				return err
+			}
+			cmd.SilenceUsage = true
+			return nil
 		},
 	}
 
@@ -221,15 +241,79 @@ func NewRootCommand(spec BrokerSpec) *cobra.Command {
 	return rootCmd
 }
 
-// warnUnsupportedFlags prints a note for every flag the broker declares as
-// unsupported (BrokerSpec.UnsupportedFlags) that the user explicitly set on
-// this invocation. Flags not registered on the running command are skipped.
-func warnUnsupportedFlags(cmd *cobra.Command, unsupported []string) {
-	for _, name := range unsupported {
-		if f := cmd.Flags().Lookup(name); f != nil && f.Changed {
-			log.Error("note: --%s is not supported by this broker and is ignored\n", name)
+// metadataFlags maps the per-message flags of the send-side verbs to the
+// metadata field they set.
+var metadataFlags = []struct {
+	flag  string
+	field backends.Field
+}{
+	{"priority", backends.FieldPriority},
+	{"persistent", backends.FieldPersistent},
+	{"ttl", backends.FieldTTL},
+	{"subject", backends.FieldSubject},
+	{"key", backends.FieldKey},
+}
+
+// warnUnsupportedFlags prints a note for every flag the user explicitly set on
+// this invocation that the broker's declared capabilities say it ignores.
+// Flags not registered on the running command are skipped.
+func warnUnsupportedFlags(cmd *cobra.Command, caps backends.Capabilities) {
+	verb := canonicalVerb(cmd.Name())
+	if verb == "send" || verb == "publish" || verb == "request" {
+		stores := caps.StoresFor(verb == "publish")
+		for _, mf := range metadataFlags {
+			if f := cmd.Flags().Lookup(mf.flag); f != nil && f.Changed && !stores.Has(mf.field) {
+				log.Error("note: --%s is not supported by this broker and is ignored\n", mf.flag)
+			}
 		}
 	}
+	if f := cmd.Flags().Lookup("selector"); f != nil && f.Changed && !caps.Selectors {
+		log.Error("note: --selector is not supported by this broker and is ignored\n")
+	}
+}
+
+type capabilitiesKey struct{}
+
+// withCapabilities carries the broker's declared capabilities to the commands
+// (root's PersistentPreRunE puts them there), which have no BrokerSpec.
+func withCapabilities(ctx context.Context, caps backends.Capabilities) context.Context {
+	return context.WithValue(ctx, capabilitiesKey{}, caps)
+}
+
+// capabilitiesFrom returns the declared capabilities; ok is false when the
+// command runs without a declaration (unit tests, direct construction).
+func capabilitiesFrom(ctx context.Context) (backends.Capabilities, bool) {
+	caps, ok := ctx.Value(capabilitiesKey{}).(backends.Capabilities)
+	return caps, ok
+}
+
+// dropNotifier tells the user, once per field per run, that imported records
+// carry metadata the target broker cannot store — the cross-broker case where
+// a bridge from Artemis to Kafka would otherwise lose every priority and
+// subject without a word.
+type dropNotifier struct {
+	caps     backends.Capabilities
+	known    bool
+	topic    bool
+	reported backends.Field
+}
+
+func newDropNotifier(ctx context.Context, topic bool) *dropNotifier {
+	caps, ok := capabilitiesFrom(ctx)
+	return &dropNotifier{caps: caps, known: ok, topic: topic}
+}
+
+// note reports the not-yet-reported fields of used that the broker drops.
+func (n *dropNotifier) note(used backends.Field) {
+	if !n.known {
+		return
+	}
+	drop := n.caps.Dropped(used, n.topic) &^ n.reported
+	if drop == 0 {
+		return
+	}
+	n.reported |= drop
+	log.Error("note: this broker does not store %s — dropped from the imported records (reported once)\n", drop)
 }
 
 // applyConfigFallback loads the YAML config file and fills in empty connection

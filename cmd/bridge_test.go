@@ -1,13 +1,24 @@
 package cmd
 
 import (
+	"bytes"
+	"context"
+	"fmt"
 	"reflect"
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/makibytes/xmc/broker/backends"
+	"github.com/makibytes/xmc/log"
 )
+
+func init() {
+	// The "sh -c cat" targets below never confirm records; do not make every
+	// test wait out the real hello timeout to learn that.
+	bridgeHelloWait = 300 * time.Millisecond
+}
 
 // The target subprocess is real (bridge spawns it via the shell), so tests use
 // "sh -c cat" as a target that tolerates the auto-appended --ndjson (an inner
@@ -221,4 +232,269 @@ func TestRecoverUndelivered(t *testing.T) {
 			t.Errorf("n=%d out=%q", n, out.String())
 		}
 	})
+}
+
+// ---- confirmation protocol -------------------------------------------------
+
+// confirmingTarget is a POSIX shell target that speaks the protocol: hello, then
+// one confirmation per record, then (optionally) a tail of its own.
+const confirmingTarget = `sh -c 'echo "#xmc-ack 0"; n=0; while IFS= read -r l; do n=$((n+1)); echo "#xmc-ack $n"; done' _`
+
+func numberedMessages(n int) []*backends.Message {
+	msgs := make([]*backends.Message, n)
+	for i := range msgs {
+		msgs[i] = &backends.Message{Data: []byte(fmt.Sprintf("m%d", i+1))}
+	}
+	return msgs
+}
+
+// runBridge executes `bridge src --to <target> <extra...>` and returns what the
+// command printed on stdout and stderr, and its error.
+func runBridge(t *testing.T, mock *mockQueueBackend, target string, extra ...string) (stdout, stderr string, err error) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("command uses a POSIX shell")
+	}
+	cmd := NewBridgeCommand(mock, nil, true, true)
+	cmd.SetArgs(append([]string{"src", "--to", target}, extra...))
+	cmd.SilenceUsage, cmd.SilenceErrors = true, true
+	var out, errb bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetErr(&errb)
+	err = cmd.Execute()
+	return out.String(), errb.String(), err
+}
+
+func TestBridgeCommand_ConfirmingTargetNothingToHandBack(t *testing.T) {
+	mock := &mockQueueBackend{receiveMsgs: numberedMessages(5)}
+	out, errs, err := runBridge(t, mock, confirmingTarget, "-n", "5")
+	if err != nil {
+		t.Fatalf("unexpected error: %v\n%s", err, errs)
+	}
+	for _, l := range strings.Split(out, "\n") {
+		if strings.HasPrefix(l, "#xmc-ack") {
+			t.Errorf("confirmation line leaked into the output: %q", l)
+		}
+	}
+	if !strings.Contains(out, "Forwarded 5 message(s)") {
+		t.Errorf("summary missing or wrong:\n%s", out)
+	}
+	if strings.Contains(out, `"data"`) || strings.Contains(errs, "not confirmed") {
+		t.Errorf("nothing should be handed back when everything was confirmed:\nout=%s\nerr=%s", out, errs)
+	}
+}
+
+// The case that used to lose messages: the target takes the records into its
+// pipe and then dies after storing only the first.
+func TestBridgeCommand_UnconfirmedRecordsAreHandedBack(t *testing.T) {
+	target := `sh -c 'echo "#xmc-ack 0"; IFS= read -r l; echo "#xmc-ack 1"; exit 3' _`
+	mock := &mockQueueBackend{receiveMsgs: numberedMessages(5)}
+	out, errs, err := runBridge(t, mock, target, "-n", "5")
+
+	if err == nil || !strings.Contains(err.Error(), "exit status 3") {
+		t.Fatalf("expected the target's exit status, got %v", err)
+	}
+	if !strings.Contains(err.Error(), "4 unconfirmed") {
+		t.Errorf("error should count the handed-back records: %v", err)
+	}
+	if !strings.Contains(errs, "4 record(s)") {
+		t.Errorf("stderr should explain the hand-back: %q", errs)
+	}
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	if len(lines) != 4 {
+		t.Fatalf("want 4 records handed back, got %d:\n%s", len(lines), out)
+	}
+	for i, l := range lines {
+		rec, derr := decodeRecord([]byte(l))
+		if derr != nil {
+			t.Fatalf("hand-back line %d is not an NDJSON record: %v (%q)", i, derr, l)
+		}
+		if want := fmt.Sprintf("m%d", i+2); rec.Data != want {
+			t.Errorf("record %d = %q, want %q (m1 was confirmed, the rest must come back in order)", i, rec.Data, want)
+		}
+	}
+}
+
+// A target that cannot even start (typo in the command, missing binary) is
+// reported before a single message has been taken from the source.
+func TestBridgeCommand_TargetThatCannotStartCostsNoMessage(t *testing.T) {
+	mock := &mockQueueBackend{receiveMsgs: numberedMessages(3)}
+	_, _, err := runBridge(t, mock, "xmc-no-such-binary-for-bridge-test", "-n", "3")
+	if err == nil || !strings.Contains(err.Error(), "exit status 127") {
+		t.Fatalf("expected the shell's 'command not found' status, got %v", err)
+	}
+	if mock.receiveCount != 0 {
+		t.Errorf("%d message(s) were taken from the source although the target never started", mock.receiveCount)
+	}
+}
+
+func TestBridgeCommand_NoAckSkipsTheHelloWait(t *testing.T) {
+	prev := bridgeHelloWait
+	bridgeHelloWait = time.Hour
+	defer func() { bridgeHelloWait = prev }()
+
+	mock := &mockQueueBackend{receiveMsgs: numberedMessages(2)}
+	start := time.Now()
+	out, _, err := runBridge(t, mock, "sh -c cat", "-n", "2", "--no-ack")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if time.Since(start) > 30*time.Second {
+		t.Fatal("--no-ack still waited for the hello")
+	}
+	if !strings.Contains(out, "Forwarded 2 message(s)") {
+		t.Errorf("summary missing:\n%s", out)
+	}
+}
+
+// The window: the bridge must stop reading when the target falls behind, and
+// must not deadlock with records parked in its own batch buffer.
+func TestBridgeCommand_WindowKeepsThePaceOfAConfirmingTarget(t *testing.T) {
+	prev := bridgeWindowRecords
+	bridgeWindowRecords = 2
+	defer func() { bridgeWindowRecords = prev }()
+
+	mock := &mockQueueBackend{receiveMsgs: numberedMessages(25)}
+	out, errs, err := runBridge(t, mock, confirmingTarget, "-n", "25")
+	if err != nil {
+		t.Fatalf("unexpected error: %v\n%s", err, errs)
+	}
+	if !strings.Contains(out, "Forwarded 25 message(s)") {
+		t.Errorf("summary missing or wrong:\n%s", out)
+	}
+	if strings.Contains(errs, "not confirmed") {
+		t.Errorf("nothing should be handed back: %q", errs)
+	}
+}
+
+// A target that says hello but never confirms (a filter that drops records, for
+// one) must not hang the bridge: after the stall time it carries on unconfirmed.
+func TestBridgeCommand_StalledConfirmationsDegradeInsteadOfHanging(t *testing.T) {
+	prevW, prevS := bridgeWindowRecords, bridgeStallWait
+	bridgeWindowRecords, bridgeStallWait = 3, 200*time.Millisecond
+	defer func() { bridgeWindowRecords, bridgeStallWait = prevW, prevS }()
+	var logged bytes.Buffer
+	prevLog := log.SetErrorOutput(&logged)
+	defer log.SetErrorOutput(prevLog)
+
+	target := `sh -c 'echo "#xmc-ack 0"; cat >/dev/null' _`
+	mock := &mockQueueBackend{receiveMsgs: numberedMessages(10)}
+	out, _, err := runBridge(t, mock, target, "-n", "10")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !strings.Contains(out, "Forwarded 10 message(s)") {
+		t.Errorf("summary missing or wrong:\n%s", out)
+	}
+	if !strings.Contains(logged.String(), "continuing without confirmations") {
+		t.Errorf("the fallback should be announced, got %q", logged.String())
+	}
+}
+
+func TestBridgeTarget_ConfirmationsRetireTrackedRecords(t *testing.T) {
+	tgt := &bridgeTarget{hello: make(chan struct{}), progress: make(chan struct{}, 1)}
+	tgt.onAck(0) // hello
+	tgt.startAcking()
+	for i := uint64(1); i <= 5; i++ {
+		tgt.track(i, []byte(fmt.Sprintf("r%d\n", i)))
+	}
+	if got := len(tgt.unconfirmed()); got != 5 {
+		t.Fatalf("5 tracked, %d unconfirmed", got)
+	}
+	tgt.onAck(2)
+	if got := tgt.unconfirmed(); len(got) != 3 || string(got[0]) != "r3\n" {
+		t.Fatalf("after ack 2 want r3..r5, got %q", got)
+	}
+	tgt.onAck(2) // a repeat or reordered line changes nothing
+	tgt.onAck(1)
+	if got := len(tgt.unconfirmed()); got != 3 {
+		t.Fatalf("stale confirmations must be ignored, %d left", got)
+	}
+	tgt.onAck(5)
+	if got := len(tgt.unconfirmed()); got != 0 || tgt.pendingBytes != 0 {
+		t.Fatalf("all confirmed: %d pending, %d bytes", got, tgt.pendingBytes)
+	}
+}
+
+func TestParseAckLine(t *testing.T) {
+	cases := []struct {
+		in   string
+		n    uint64
+		want bool
+	}{
+		{"#xmc-ack 0\n", 0, true},
+		{"#xmc-ack 1234\n", 1234, true},
+		{"#xmc-ack 7", 7, true},
+		{"#xmc-ack x\n", 0, false},
+		{"#xmc-ack\n", 0, false},
+		{`{"data":"#xmc-ack 5"}` + "\n", 0, false},
+		{"Forwarded 3 message(s)\n", 0, false},
+	}
+	for _, tc := range cases {
+		if n, ok := parseAckLine([]byte(tc.in)); ok != tc.want || n != tc.n {
+			t.Errorf("parseAckLine(%q) = %d, %v; want %d, %v", tc.in, n, ok, tc.n, tc.want)
+		}
+	}
+}
+
+// ---- the target side of the protocol ---------------------------------------
+
+type refusingQueue struct {
+	mockQueueBackend
+	okSends int // sends that succeed before every further one fails
+}
+
+func (f *refusingQueue) Send(ctx context.Context, opts backends.SendOptions) error {
+	if f.sendCount >= f.okSends {
+		f.sendCount++
+		return fmt.Errorf("broker rejected the message")
+	}
+	return f.mockQueueBackend.Send(ctx, opts)
+}
+
+func runSendNDJSON(t *testing.T, qb backends.QueueBackend, input string) (string, error) {
+	t.Helper()
+	cmd := NewSendCommand(qb, nil, nil, false)
+	cmd.SetArgs([]string{"q", "--ndjson"})
+	cmd.SetIn(strings.NewReader(input))
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetErr(&bytes.Buffer{})
+	cmd.SilenceUsage, cmd.SilenceErrors = true, true
+	err := cmd.Execute()
+	return out.String(), err
+}
+
+func TestSendNDJSON_ConfirmsEachStoredRecordUnderABridge(t *testing.T) {
+	t.Setenv(bridgeAckEnv, "1")
+	out, err := runSendNDJSON(t, &mockQueueBackend{}, `{"data":"a"}`+"\n"+`{"data":"b"}`+"\n"+`{"data":"c"}`+"\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "#xmc-ack 0\n#xmc-ack 1\n#xmc-ack 2\n#xmc-ack 3\n"; out != want {
+		t.Errorf("stdout = %q, want %q", out, want)
+	}
+}
+
+// A record the broker refused is not confirmed: exactly what the bridge needs
+// to know to hand it back.
+func TestSendNDJSON_DoesNotConfirmARecordTheBrokerRefused(t *testing.T) {
+	t.Setenv(bridgeAckEnv, "1")
+	out, err := runSendNDJSON(t, &refusingQueue{okSends: 1}, `{"data":"a"}`+"\n"+`{"data":"b"}`+"\n"+`{"data":"c"}`+"\n")
+	if err == nil {
+		t.Fatal("expected the send error")
+	}
+	if want := "#xmc-ack 0\n#xmc-ack 1\n"; out != want {
+		t.Errorf("stdout = %q, want %q (record 2 was refused)", out, want)
+	}
+}
+
+func TestSendNDJSON_SilentOutsideABridge(t *testing.T) {
+	out, err := runSendNDJSON(t, &mockQueueBackend{}, `{"data":"a"}`+"\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out != "" {
+		t.Errorf("a plain --ndjson import must not print protocol lines, got %q", out)
+	}
 }

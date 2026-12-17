@@ -5,6 +5,8 @@ import (
 	"time"
 
 	"github.com/Azure/go-amqp"
+
+	"github.com/makibytes/xmc/broker/backends"
 )
 
 func TestConvertAMQPToBackendMessage_BasicData(t *testing.T) {
@@ -202,5 +204,104 @@ func TestBuildMessage_SubjectGroupIDCreationTime(t *testing.T) {
 	bare := BuildMessage(MessageArgs{Payload: []byte("x")})
 	if bare.Properties != nil {
 		t.Errorf("a message without metadata must carry no properties section, got %+v", bare.Properties)
+	}
+}
+
+func TestIDString(t *testing.T) {
+	uuid := amqp.UUID{0x12, 0x34, 0x56, 0x78, 0x9a, 0xbc, 0xde, 0xf0, 0x12, 0x34, 0x56, 0x78, 0x9a, 0xbc, 0xde, 0xf0}
+	cases := []struct {
+		name string
+		id   any
+		want string
+	}{
+		{"nil", nil, ""},
+		{"string", "ID:abc-1", "ID:abc-1"},
+		{"ulong", uint64(18446744073709551615), "18446744073709551615"},
+		{"uuid", uuid, "12345678-9abc-def0-1234-56789abcdef0"},
+		{"printable binary stays text", []byte("order-42"), "order-42"},
+		{"binary becomes hex", []byte{0x0c, 0x22, 0xff}, "0c22ff"},
+		{"binary with a NUL byte", []byte("a\x00b"), "610062"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := IDString(tc.id); got != tc.want {
+				t.Errorf("IDString(%#v) = %q, want %q", tc.id, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestConvertAMQPToBackendMessage_BinaryIDs(t *testing.T) {
+	msg := amqp.NewMessage([]byte("x"))
+	msg.Properties = &amqp.MessageProperties{
+		MessageID:     []byte{0xde, 0xad, 0xbe, 0xef},
+		CorrelationID: amqp.UUID{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16},
+	}
+	got := ConvertAMQPToBackendMessage(msg, true)
+	if got.MessageID != "deadbeef" {
+		t.Errorf("MessageID = %q, want deadbeef", got.MessageID)
+	}
+	if got.CorrelationID != "01020304-0506-0708-090a-0b0c0d0e0f10" {
+		t.Errorf("CorrelationID = %q", got.CorrelationID)
+	}
+}
+
+func TestBuildMessage_AbsoluteExpiry(t *testing.T) {
+	t0 := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
+
+	t.Run("a TTL is sent as header TTL and absolute expiry", func(t *testing.T) {
+		m := buildMessageAt(MessageArgs{Payload: []byte("x"), TTL: 300000}, t0)
+		if m.Header.TTL != 5*time.Minute {
+			t.Errorf("header TTL = %v, want 5m", m.Header.TTL)
+		}
+		if m.Properties == nil || m.Properties.AbsoluteExpiryTime == nil {
+			t.Fatal("absolute-expiry-time not set")
+		}
+		if got, want := *m.Properties.AbsoluteExpiryTime, t0.Add(5*time.Minute); !got.Equal(want) {
+			t.Errorf("absolute-expiry-time = %v, want %v", got, want)
+		}
+	})
+
+	t.Run("NoAbsoluteExpiry sends the header TTL alone", func(t *testing.T) {
+		m := buildMessageAt(MessageArgs{Payload: []byte("x"), TTL: 300000, NoAbsoluteExpiry: true}, t0)
+		if m.Header.TTL != 5*time.Minute {
+			t.Errorf("header TTL = %v, want 5m", m.Header.TTL)
+		}
+		if m.Properties != nil {
+			t.Errorf("properties section should be omitted, got %+v", m.Properties)
+		}
+	})
+
+	t.Run("no TTL, no expiry on the wire", func(t *testing.T) {
+		m := buildMessageAt(MessageArgs{Payload: []byte("x")}, t0)
+		if m.Properties != nil || m.Header.TTL != 0 {
+			t.Errorf("unexpected expiry: header=%+v props=%+v", m.Header, m.Properties)
+		}
+	})
+
+	t.Run("a reader sees the true remainder after the message waited", func(t *testing.T) {
+		m := buildMessageAt(MessageArgs{Payload: []byte("x"), TTL: 300000}, t0)
+		// The brokers leave both fields untouched; 20 s later a relay reads it.
+		got := convertAMQPToBackendMessage(m, false, t0.Add(20*time.Second))
+		if got.TTL != 280000 {
+			t.Errorf("TTL = %d ms, want 280000 (header alone would say 300000)", got.TTL)
+		}
+	})
+}
+
+// Artemis reports every optional field an AMQP message can carry (see
+// backends.CapsArtemis); and what BuildMessage stores, ConvertAMQPToBackendMessage
+// reports, so a relay between AMQP brokers loses nothing.
+func TestAMQP_StoresAndReportsDeclaredCapabilities(t *testing.T) {
+	msg := BuildMessage(MessageArgs{
+		Payload: []byte("x"), Subject: "s", GroupID: "g", CreationTime: time.Now(),
+		Priority: 7, Durable: true, TTL: 60000,
+	})
+	got := backends.PopulatedFields(ConvertAMQPToBackendMessage(msg, false))
+	if got != backends.CapsArtemis.Reports {
+		t.Errorf("AMQP reports %q, CapsArtemis.Reports declares %q", got, backends.CapsArtemis.Reports)
+	}
+	if backends.CapsArtemis.Stores != backends.CapsArtemis.Reports {
+		t.Errorf("Artemis stores %q but reports %q", backends.CapsArtemis.Stores, backends.CapsArtemis.Reports)
 	}
 }

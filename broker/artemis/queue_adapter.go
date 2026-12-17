@@ -54,6 +54,8 @@ func (a *QueueAdapter) Send(ctx context.Context, opts backends.SendOptions) erro
 		Durable:       opts.Persistent,
 		Multicast:     multicast,
 		TTL:           opts.TTL,
+
+		NoAbsoluteExpiry: opts.Extra["no-absolute-expiry"] == "true",
 	}
 
 	return SendMessage(ctx, a.session, &a.sendCache, args)

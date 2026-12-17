@@ -66,7 +66,7 @@ setup() {
     assert_output --partial '"env":"prod"'
 }
 
-@test "bridge fails, with the target's status, when the target command fails" {
+@test "a target that cannot start costs no message" {
     run $xmc send "$src" "m1"
     assert_success
 
@@ -74,4 +74,25 @@ setup() {
     assert_failure
     assert_output --partial 'target command'
     refute_output --partial 'Forwarded'
+
+    # The target failed before it confirmed anything, so the bridge never read m1.
+    run $xmc receive "$src"
+    assert_success
+    assert_output --partial 'm1'
+}
+
+@test "bridge hands back the records the target did not confirm" {
+    for m in m1 m2 m3; do
+        run $xmc send "$src" "$m"
+        assert_success
+    done
+
+    # Says hello, confirms the first record, then dies.
+    target='sh -c '\''echo "#xmc-ack 0"; IFS= read -r l; echo "#xmc-ack 1"; exit 3'\'' _'
+    run $xmc bridge "$src" --to "$target" -n 3
+    assert_failure
+    assert_output --partial 'exit status 3'
+    assert_output --partial '"data":"m2"'
+    assert_output --partial '"data":"m3"'
+    refute_output --partial '"data":"m1"'
 }

@@ -62,11 +62,13 @@ func doPublish(cmd *cobra.Command, args []string, backend backends.TopicBackend,
 		})
 	}
 
+	dropped := newDropNotifier(cmd.Context(), true)
 	emitRecord := func(ctx context.Context, rec messageRecord) error {
 		opts, err := pf.recordPublishOptions(topic, rec, extra)
 		if err != nil {
 			return err
 		}
+		dropped.note(backends.PublishOptionsFields(opts))
 		return backend.Publish(ctx, opts)
 	}
 

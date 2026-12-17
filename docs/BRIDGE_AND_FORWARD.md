@@ -9,7 +9,7 @@ xmc offers three ways to relay messages. Pick the one that fits your scenario:
 | **Metadata** | Always preserved (TTL, subject and timestamp included) | Always preserved (NDJSON) | Only with `--ndjson` on both sides |
 | **Liveness** | Continuous (polls for new messages) | Continuous | Depends on flags (`-w`, `-n 0`) |
 | **Transform** | `-x 'jq …'` per message, metadata kept | — | `\| jq \|` in pipeline (loses metadata) |
-| **Recovery** | Consumed-but-unsent payload written to stdout | Consumed-but-unsent records written to stdout as NDJSON (re-import with `send --ndjson`) | — |
+| **Recovery** | Consumed-but-unsent payload written to stdout | Records the target did not confirm written to stdout as NDJSON (re-import with `send --ndjson`) | — |
 | **Topic-only brokers** | Forced topic↔topic (e.g. Kafka) | Forced topic source | Yes |
 | **Cross-topology** (dual brokers) | `--from-topic`/`--to-topic` | `--topic` (source only; target follows `--to`) | Yes (mix flags freely) |
 
@@ -88,8 +88,9 @@ Each line is a JSON object. Binary payloads use `dataBase64` instead of `data`.
 record without it is imported with the default priority 4, a record with `"priority":0` really
 is the lowest level. `ttlMs` is the *remaining* lifetime when the record was exported, so the
 message keeps its original deadline however long the relay takes — as far as the source reports
-it. Artemis and RabbitMQ do not age the AMQP header TTL (see `BROKERS.md`), so a message
-produced with `send -E` there is relayed with its full original TTL.
+it. Artemis and RabbitMQ do not age the AMQP header TTL, so xmc also sends the absolute
+expiry time (see `BROKERS.md`); messages from producers that do not are relayed with their
+full original TTL.
 
 ### Field Fidelity
 
@@ -121,14 +122,36 @@ make every message a duplicate). Broker-specific flags such as `--qos`, `--fifo`
 
 ### Delivery guarantee
 
-`bridge` is an at-most-once hand-off: a message is acknowledged at the source before the
-target has stored it. If the target fails, the bridge stops, exits with an error carrying the
-target's exit status, and prints the records it still held to stdout as NDJSON so they can be
-re-imported. Records that were already written into the pipe when the target died cannot be
-recovered, whether the target had read them or not — a target that fails at startup (wrong
-credentials, unreachable broker) therefore loses what the bridge read from the source in the
-meantime, at most about one pipe buffer (64 KiB) of records. Check the target first with
-`<target binary> ping`, and for a one-off migration prefer `--for`/`-n` runs you can verify.
+The source acknowledges a message when the bridge reads it, so the bridge itself must make
+sure nothing is lost on the way. It does that with a small confirmation protocol, which an
+xmc `send`/`publish --ndjson` target speaks automatically (the bridge starts it with
+`XMC_BRIDGE_ACK=1`):
+
+1. The target prints `#xmc-ack 0` when it starts, and `#xmc-ack <n>` after each record the
+   broker accepted. The bridge consumes these lines; the target's other output passes through.
+2. The bridge waits for that hello (up to 2 s) **before reading the first message**, so a
+   target that cannot start — wrong credentials, unreachable broker, a typo in the command —
+   costs no message at all and the bridge exits with the target's status.
+3. It keeps every record it has read but not yet seen confirmed — at most 1000 records or
+   8 MiB, then it stops reading until the target has worked the backlog down to half.
+4. When the target fails mid-stream, or you press Ctrl-C (the terminal interrupts the target
+   too), the bridge prints exactly the unconfirmed records to stdout as NDJSON and says so on
+   stderr. Re-import them with `send --ndjson < handed-back.ndjson` once the cause is fixed.
+
+So the bridge is **at-least-once with respect to a failing or interrupted target**: a record is
+either confirmed stored or handed back. The target may have stored the first few handed-back
+records in its last moments, so a re-import can repeat a record. What it does not survive is a
+hard kill of the bridge process itself (`kill -9`, power loss): the unconfirmed window — up to
+about a thousand records — is lost with it. That would need the source to hold each message
+until the target confirms it, which the broker adapters do not offer.
+
+Targets that do not speak the protocol (`cat > file`, a different tool, a record-dropping
+filter such as `jq` in front of `send`) never say hello. After the wait the bridge relays
+without confirmations, as before: a failing target can lose what it had not yet read
+(at most about one pipe buffer, 64 KiB), and the bridge prints what it still held. Pass
+`--no-ack` to skip the wait for such a target. A target that says hello but later stops
+confirming one-for-one (a filter that drops some records) is detected after 30 s without a
+confirmation, announced on stderr, and relayed without confirmations from then on.
 
 ### Broker-Specific Caveats
 
