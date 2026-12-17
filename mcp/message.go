@@ -22,8 +22,11 @@ type messageJSON struct {
 	CorrelationID string         `json:"correlationId,omitempty"`
 	ReplyTo       string         `json:"replyTo,omitempty"`
 	ContentType   string         `json:"contentType,omitempty"`
-	Priority      int            `json:"priority,omitempty"`
+	Subject       string         `json:"subject,omitempty"`
+	Priority      *int           `json:"priority,omitempty"` // nil = the source broker has no priority
 	Persistent    bool           `json:"persistent,omitempty"`
+	TTLMs         int64          `json:"ttlMs,omitempty"` // remaining time-to-live
+	TimestampMs   int64          `json:"timestampMs,omitempty"`
 	Properties    map[string]any `json:"properties,omitempty"`
 }
 
@@ -34,9 +37,14 @@ func toMessageJSON(m *backends.Message) messageJSON {
 		CorrelationID: m.CorrelationID,
 		ReplyTo:       m.ReplyTo,
 		ContentType:   m.ContentType,
+		Subject:       m.Subject,
 		Priority:      m.Priority,
 		Persistent:    m.Persistent,
+		TTLMs:         m.TTL,
 		Properties:    m.Properties,
+	}
+	if !m.Timestamp.IsZero() {
+		rec.TimestampMs = m.Timestamp.UnixMilli()
 	}
 	if utf8.Valid(m.Data) {
 		rec.Data = string(m.Data)

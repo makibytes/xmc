@@ -61,7 +61,7 @@ func (b *queueBrowser) Next(_ context.Context) (*backends.Message, error) {
 			return nil, err
 		}
 		return headersToBackendMessage(raw.Data, raw.Header,
-			b.stream+":"+strconv.FormatUint(raw.Sequence, 10)), nil
+			b.stream+":"+strconv.FormatUint(raw.Sequence, 10), raw.Time), nil
 	}
 	return nil, backends.ErrNoMessageAvailable
 }

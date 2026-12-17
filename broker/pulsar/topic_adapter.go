@@ -39,6 +39,7 @@ func (a *TopicAdapter) Publish(ctx context.Context, opts backends.PublishOptions
 	msg := &pulsar.ProducerMessage{
 		Payload:    opts.Message,
 		Properties: backends.StringifyProps(opts.Properties),
+		EventTime:  opts.Timestamp,
 	}
 	if opts.Key != "" {
 		msg.Key = opts.Key

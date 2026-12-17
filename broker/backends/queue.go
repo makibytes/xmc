@@ -1,6 +1,9 @@
 package backends
 
-import "context"
+import (
+	"context"
+	"time"
+)
 
 // Browser is a non-destructive forward cursor over a queue's messages.
 // Successive Next calls advance through the queue; messages are not removed.
@@ -31,9 +34,25 @@ type Message struct {
 	CorrelationID string
 	ReplyTo       string
 	ContentType   string
-	Priority      int
-	Persistent    bool
-	Key           string // Partition/ordering key (Kafka, Pulsar, Google, AWS FIFO); empty for other brokers
+	Subject       string // Application-defined message purpose / JMSType (AMQP subject, Azure Subject); empty elsewhere
+	// Priority is nil when the source broker has no per-message priority
+	// (everything except the AMQP brokers and IBM MQ). nil is not the same as
+	// 0: 0 is the lowest real priority, nil means "unknown", and a relay must
+	// fall back to the default instead of demoting the message.
+	Priority   *int
+	Persistent bool
+	Key        string // Partition/ordering key (Kafka, Pulsar, Google, AWS FIFO, AMQP group-id); empty for other brokers
+	// TTL is the message's remaining time-to-live in milliseconds at receive
+	// time (0 = no expiry known). Relays pass it on so a message cannot
+	// outlive its original deadline by crossing a broker boundary. It is only
+	// as accurate as the source: AMQP brokers (Artemis, RabbitMQ) do not age
+	// the header TTL while a message waits, so it is exact only for messages
+	// that carry an absolute-expiry-time (xmc sends one); otherwise it is the
+	// original TTL, re-armed by the relay.
+	TTL int64
+	// Timestamp is the best available creation/publish time of the message
+	// (zero when the source exposes none).
+	Timestamp time.Time
 
 	// Internal metadata (for display purposes)
 	InternalMetadata map[string]any
@@ -48,10 +67,12 @@ type SendOptions struct {
 	CorrelationID string
 	ReplyTo       string
 	ContentType   string
+	Subject       string // AMQP subject / Azure Subject; ignored by other brokers
 	Priority      int
 	Persistent    bool
-	Key           string            // Partition/ordering key (Kafka, Pulsar, Google, AWS FIFO); ignored by other brokers
+	Key           string            // Partition/ordering key (Kafka, Pulsar, Google, AWS FIFO, AMQP group-id); ignored by other brokers
 	TTL           int64             // Time-to-live in milliseconds (0 = no expiry)
+	Timestamp     time.Time         // Origin creation time; only AMQP (creation-time) and Pulsar (event time) store it
 	Extra         map[string]string // Broker-specific flags (e.g. fifo, qos, routing-type)
 }
 

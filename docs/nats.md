@@ -34,6 +34,7 @@ subscribe events.>              # NATS wildcard: > matches any remaining tokens
 
 ## Constraints
 
+- Properties whose name is not a valid NATS header name (spaces, `:`, a few separators) are skipped (`-v` shows which) instead of failing the send
 - No selectors (`-S`), no TTL, no priority; `-d` is rejected (queues are always JetStream-persistent, core-NATS topics never are)
 - `--message-id` is carried as a plain header, NOT as `Nats-Msg-Id` — so repeat sends with the same ID are all stored (no JetStream dedup surprise)
 - Core NATS topics have no persistence — subscriber must be running before publish; `-D` has no effect there

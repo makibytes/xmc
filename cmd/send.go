@@ -55,6 +55,7 @@ func doSend(cmd *cobra.Command, args []string, backend backends.QueueBackend, re
 			CorrelationID: pf.correlationID,
 			ReplyTo:       pf.replyTo,
 			ContentType:   pf.contentType,
+			Subject:       pf.subject,
 			Priority:      pf.priority,
 			Persistent:    pf.persistent,
 			Key:           pf.key,
@@ -63,28 +64,14 @@ func doSend(cmd *cobra.Command, args []string, backend backends.QueueBackend, re
 		})
 	}
 
+	dropped := newDropNotifier(cmd.Context(), false)
 	emitRecord := func(ctx context.Context, rec messageRecord) error {
-		data, err := rec.payload()
+		opts, err := pf.recordSendOptions(queue, rec, extra)
 		if err != nil {
 			return err
 		}
-		return backend.Send(ctx, backends.SendOptions{
-			Queue:         queue,
-			Message:       data,
-			Properties:    rec.Properties,
-			MessageID:     rec.MessageID,
-			CorrelationID: rec.CorrelationID,
-			ReplyTo:       rec.ReplyTo,
-			ContentType:   rec.ContentType,
-			Priority:      rec.Priority,
-			Persistent:    rec.Persistent,
-			Key:           pf.resolveKey(rec.Key),
-			// messageRecord has no TTL field (TTL is a remaining-lifetime value at
-			// receive time, not portable across a store-and-forward round trip —
-			// see cmd/ndjson.go). Apply the --ttl flag as a per-batch default so
-			// --ndjson sends at least respect an explicit --ttl like plain send does.
-			TTL: pf.ttl,
-		})
+		dropped.note(backends.SendOptionsFields(opts))
+		return backend.Send(ctx, opts)
 	}
 
 	// Reconstruct args so that readCommandMessage sees args[1] as the message.

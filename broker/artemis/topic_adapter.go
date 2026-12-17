@@ -46,10 +46,15 @@ func (a *TopicAdapter) Publish(ctx context.Context, opts backends.PublishOptions
 		CorrelationID: opts.CorrelationID,
 		ReplyTo:       opts.ReplyTo,
 		ContentType:   opts.ContentType,
+		Subject:       opts.Subject,
+		GroupID:       opts.Key,
+		Timestamp:     opts.Timestamp,
 		Priority:      uint8(opts.Priority),
 		Durable:       opts.Persistent,
 		Multicast:     multicast,
 		TTL:           opts.TTL,
+
+		NoAbsoluteExpiry: opts.Extra["no-absolute-expiry"] == "true",
 	}
 
 	return SendMessage(ctx, a.session, &a.sendCache, args)

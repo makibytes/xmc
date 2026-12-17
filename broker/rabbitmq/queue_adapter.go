@@ -55,6 +55,8 @@ func (a *QueueAdapter) Send(ctx context.Context, opts backends.SendOptions) erro
 		CorrelationID: opts.CorrelationID,
 		ReplyTo:       opts.ReplyTo,
 		ContentType:   opts.ContentType,
+		Subject:       opts.Subject,
+		Timestamp:     opts.Timestamp,
 		Priority:      uint8(opts.Priority),
 		Durable:       opts.Persistent,
 		TTL:           opts.TTL,
@@ -84,7 +86,7 @@ func (a *QueueAdapter) Receive(ctx context.Context, opts backends.ReceiveOptions
 		return nil, backends.ErrNoMessageAvailable
 	}
 
-	return amqpcommon.ConvertAMQPToBackendMessage(message, opts.Verbosity >= backends.VerbosityVerbose), nil
+	return convertMessage(message, opts.Verbosity >= backends.VerbosityVerbose), nil
 }
 
 // Browse implements backends.BrowseBackend using the RabbitMQ Management API.

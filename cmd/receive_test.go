@@ -348,7 +348,7 @@ func TestReceiveCommand_JSONOutputAllFields(t *testing.T) {
 		CorrelationID:    "c1",
 		ReplyTo:          "reply-q",
 		ContentType:      "text/xml",
-		Priority:         8,
+		Priority:         new(8),
 		Persistent:       true,
 		Properties:       map[string]any{"k": "v"},
 		InternalMetadata: map[string]any{"Header": "hdr"},

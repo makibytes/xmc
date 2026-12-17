@@ -31,7 +31,7 @@ func NewQueueAdapterV3(args ConnArguments) (*QueueAdapterV3, error) {
 // It publishes the message to topic "queue/{queue-name}" with the configured QoS.
 func (a *QueueAdapterV3) Send(ctx context.Context, opts backends.SendOptions) error {
 	if err := rejectV3Metadata(len(opts.Properties) > 0, opts.MessageID, opts.CorrelationID,
-		opts.ReplyTo, opts.ContentType, opts.TTL); err != nil {
+		opts.ReplyTo, opts.ContentType, opts.Subject, opts.TTL); err != nil {
 		return err
 	}
 	topic := queueTopicPrefix + opts.Queue

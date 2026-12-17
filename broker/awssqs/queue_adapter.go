@@ -43,9 +43,10 @@ func (a *QueueAdapter) Send(ctx context.Context, opts backends.SendOptions) erro
 		return err
 	}
 
-	body := string(opts.Message)
-	attrs := sqsAttributes(opts.Properties,
+	wm := encodeMessage(opts.Message, opts.Properties,
 		opts.MessageID, opts.CorrelationID, opts.ReplyTo, opts.ContentType)
+	body := wm.Body
+	attrs := sqsAttributes(wm.Attrs)
 
 	input := &sqs.SendMessageInput{
 		QueueUrl:          &url,

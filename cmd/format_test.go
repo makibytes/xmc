@@ -15,7 +15,7 @@ func TestFormatMessage_Tokens(t *testing.T) {
 		CorrelationID:    "corr-1",
 		ReplyTo:          "reply-q",
 		ContentType:      "text/plain",
-		Priority:         7,
+		Priority:         new(7),
 		Persistent:       true,
 		Properties:       map[string]any{"env": "prod", "n": 42},
 		InternalMetadata: map[string]any{"offset": 99},

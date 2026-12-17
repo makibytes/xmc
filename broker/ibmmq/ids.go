@@ -4,6 +4,7 @@ package ibmmq
 import (
 	"encoding/hex"
 	"strings"
+	"unicode/utf8"
 )
 
 // mqIDToString renders an MQ message/correlation ID (a fixed 24-byte field)
@@ -25,4 +26,38 @@ func mqIDToString(id []byte) string {
 		}
 	}
 	return trimmed
+}
+
+// mqIDLen is the fixed size of the MQMD MsgId/CorrelId fields.
+const mqIDLen = 24
+
+// fitMQID returns id shortened to what fits the 24-byte MQMD ID fields (cut on
+// a UTF-8 boundary) and whether it had to be shortened. Longer IDs are normal
+// on a relay (UUIDs and JMS IDs are 36-40 characters, broker-assigned IDs from
+// other brokers such as "topic:0:123456" can be longer still); instead of
+// rejecting the message, the sender stores the full value as a message property
+// as well (see fullMQID).
+func fitMQID(id string) (field string, shortened bool) {
+	if len(id) <= mqIDLen {
+		return id, false
+	}
+	cut := mqIDLen
+	for cut > 0 && !utf8.RuneStart(id[cut]) {
+		cut--
+	}
+	return id[:cut], true
+}
+
+// fullMQID returns the full ID for a message whose MQMD field holds native and
+// that carries carried as a property. The property is only trusted when it is
+// exactly the value native was shortened from; a user's own property that merely
+// shares the reserved name stays an ordinary property (ok is false).
+func fullMQID(native, carried string) (id string, ok bool) {
+	if len(carried) <= mqIDLen {
+		return "", false
+	}
+	if field, _ := fitMQID(carried); field != native {
+		return "", false
+	}
+	return carried, true
 }

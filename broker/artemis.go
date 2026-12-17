@@ -30,13 +30,15 @@ func GetRootCommand() *cobra.Command {
 	}
 
 	return cmd.NewRootCommand(cmd.BrokerSpec{
-		Use:       "amc",
-		Short:     "Apache Artemis Messaging Client",
-		Long:      "Command-line interface for Apache Artemis messaging",
-		AIContext: AIDoc("artemis"),
+		Use:          "amc",
+		Capabilities: &backends.CapsArtemis,
+		Short:        "Apache Artemis Messaging Client",
+		Long:         "Command-line interface for Apache Artemis messaging",
+		AIContext:    AIDoc("artemis"),
 		ProduceFlags: func(c *cobra.Command) {
 			c.Flags().Bool("anycast", false, "Force ANYCAST routing type")
 			c.Flags().Bool("multicast", false, "Force MULTICAST routing type")
+			c.Flags().Bool("no-absolute-expiry", false, "With --ttl, send the header TTL only (default: also AMQP absolute-expiry-time, which Artemis judges by this machine's clock)")
 		},
 		ProduceExtra: func(c *cobra.Command) map[string]string {
 			extra := make(map[string]string)
@@ -45,6 +47,9 @@ func GetRootCommand() *cobra.Command {
 			}
 			if mc, _ := c.Flags().GetBool("multicast"); mc {
 				extra["routing-type"] = "multicast"
+			}
+			if no, _ := c.Flags().GetBool("no-absolute-expiry"); no {
+				extra["no-absolute-expiry"] = "true"
 			}
 			return extra
 		},

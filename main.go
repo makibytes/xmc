@@ -15,7 +15,7 @@ func main() {
 	}
 
 	if err := rootCmd.Execute(); err != nil {
-		log.Error("%s", err)
+		log.Error("Error: %s", err)
 		os.Exit(1)
 	}
 }

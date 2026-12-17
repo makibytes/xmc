@@ -3,7 +3,10 @@ package cmd
 import (
 	"cmp"
 	"context"
+	"fmt"
 	"io"
+	"maps"
+	"os"
 	"time"
 
 	"github.com/makibytes/xmc/broker/backends"
@@ -19,6 +22,7 @@ func registerProduceFlags(cmd *cobra.Command) {
 	cmd.Flags().IntP("priority", "Y", backends.DefaultPriority, "Priority of the message (0-9)")
 	cmd.Flags().BoolP("persistent", "d", false, "Make message persistent")
 	cmd.Flags().StringP("reply-to", "R", "", "Reply to address for request/response")
+	cmd.Flags().String("subject", "", "Message subject / type (AMQP subject, Azure Service Bus Subject; ignored by other brokers)")
 	cmd.Flags().StringSliceP("property", "P", []string{}, "Message properties in key=value format")
 	cmd.Flags().StringP("key", "K", "", "Message key: partitioning (Kafka, Pulsar), ordering (Google, AWS FIFO)")
 	cmd.Flags().IntP("count", "n", 1, "Number of times to send/publish the message")
@@ -35,6 +39,7 @@ type produceFlags struct {
 	correlationID string
 	messageID     string
 	replyTo       string
+	subject       string
 	priority      int
 	persistent    bool
 	key           string
@@ -44,6 +49,18 @@ type produceFlags struct {
 	ndjson        bool
 	properties    map[string]any
 	limiter       *rateLimiter
+
+	// ack, when set (a bridge started this command and asked for it), receives
+	// one confirmation line per stored NDJSON record, see bridgeAckEnv.
+	ack io.Writer
+
+	// set records which metadata flags the user passed explicitly. With
+	// --ndjson an unset flag must not override a record's own value, and a
+	// flag's built-in default (e.g. -Y 4, -T text/plain) must not be invented
+	// onto a record that deliberately carries none.
+	set struct {
+		contentType, correlationID, replyTo, subject, priority bool
+	}
 }
 
 func parseProduceFlags(cmd *cobra.Command) (produceFlags, error) {
@@ -53,6 +70,7 @@ func parseProduceFlags(cmd *cobra.Command) (produceFlags, error) {
 	priority, _ := cmd.Flags().GetInt("priority")
 	persistent, _ := cmd.Flags().GetBool("persistent")
 	replyto, _ := cmd.Flags().GetString("reply-to")
+	subject, _ := cmd.Flags().GetString("subject")
 	key, _ := cmd.Flags().GetString("key")
 	count, _ := cmd.Flags().GetInt("count")
 	ttl := getDuration(cmd, "ttl").Milliseconds()
@@ -65,11 +83,12 @@ func parseProduceFlags(cmd *cobra.Command) (produceFlags, error) {
 		return produceFlags{}, err
 	}
 
-	return produceFlags{
+	pf := produceFlags{
 		contentType:   contenttype,
 		correlationID: correlationid,
 		messageID:     messageid,
 		replyTo:       replyto,
+		subject:       subject,
 		priority:      priority,
 		persistent:    persistent,
 		key:           key,
@@ -79,7 +98,82 @@ func parseProduceFlags(cmd *cobra.Command) (produceFlags, error) {
 		ndjson:        ndjson,
 		properties:    properties,
 		limiter:       newRateLimiter(rate),
-	}, nil
+	}
+	pf.set.contentType = cmd.Flags().Changed("content-type")
+	pf.set.correlationID = cmd.Flags().Changed("correlation-id")
+	pf.set.replyTo = cmd.Flags().Changed("reply-to")
+	pf.set.subject = cmd.Flags().Changed("subject")
+	pf.set.priority = cmd.Flags().Changed("priority")
+	if pf.ndjson && os.Getenv(bridgeAckEnv) == "1" {
+		pf.ack = cmd.OutOrStdout()
+	}
+	return pf, nil
+}
+
+// recordSendOptions builds the queue send options for one imported NDJSON
+// record. The record's own metadata wins; an explicitly passed flag fills the
+// gaps (the rule --key and --ttl always followed), so a bridge target such as
+// 'send q -d -P env=prod -Y 7' still applies those flags to relayed messages.
+// extra carries the broker-specific flags (--qos, --fifo, ...), which are not
+// part of the record.
+func (pf produceFlags) recordSendOptions(queue string, rec messageRecord, extra map[string]string) (backends.SendOptions, error) {
+	msg, err := pf.mergedMessage(rec)
+	if err != nil {
+		return backends.SendOptions{}, err
+	}
+	opts := msg.SendOptions(queue)
+	opts.Extra = extra
+	return opts, nil
+}
+
+// recordPublishOptions is recordSendOptions for topics.
+func (pf produceFlags) recordPublishOptions(topic string, rec messageRecord, extra map[string]string) (backends.PublishOptions, error) {
+	msg, err := pf.mergedMessage(rec)
+	if err != nil {
+		return backends.PublishOptions{}, err
+	}
+	opts := msg.PublishOptions(topic)
+	opts.Extra = extra
+	return opts, nil
+}
+
+// mergedMessage converts rec to a Message and applies the explicit flags as
+// fallbacks. -I/--message-id is deliberately not a fallback: one ID for a whole
+// batch of imported records would make every message a duplicate.
+func (pf produceFlags) mergedMessage(rec messageRecord) (*backends.Message, error) {
+	msg, err := rec.message()
+	if err != nil {
+		return nil, err
+	}
+	msg.Key = pf.resolveKey(rec.Key)
+	if msg.TTL <= 0 {
+		msg.TTL = pf.ttl
+	}
+	if pf.set.contentType && msg.ContentType == "" {
+		msg.ContentType = pf.contentType
+	}
+	if pf.set.correlationID && msg.CorrelationID == "" {
+		msg.CorrelationID = pf.correlationID
+	}
+	if pf.set.replyTo && msg.ReplyTo == "" {
+		msg.ReplyTo = pf.replyTo
+	}
+	if pf.set.subject && msg.Subject == "" {
+		msg.Subject = pf.subject
+	}
+	if pf.set.priority && msg.Priority == nil {
+		p := pf.priority
+		msg.Priority = &p
+	}
+	msg.Persistent = msg.Persistent || pf.persistent
+	// Flag properties sit underneath the record's own.
+	if len(pf.properties) > 0 {
+		merged := make(map[string]any, len(pf.properties)+len(msg.Properties))
+		maps.Copy(merged, pf.properties)
+		maps.Copy(merged, msg.Properties)
+		msg.Properties = merged
+	}
+	return msg, nil
 }
 
 // resolveKey returns recordKey (an NDJSON record's own key) when set, falling
@@ -87,6 +181,14 @@ func parseProduceFlags(cmd *cobra.Command) (produceFlags, error) {
 // used identically by send and publish.
 func (pf produceFlags) resolveKey(recordKey string) string {
 	return cmp.Or(recordKey, pf.key)
+}
+
+// sendAck writes one confirmation line of the bridge protocol: the number of
+// records stored so far. A no-op unless a bridge asked for confirmations.
+func (pf produceFlags) sendAck(stored int) {
+	if pf.ack != nil {
+		_, _ = fmt.Fprintf(pf.ack, "%s%d\n", bridgeAckPrefix, stored)
+	}
 }
 
 // emitter is a function that sends a single message payload to the broker.
@@ -103,11 +205,22 @@ func runProduce(ctx context.Context, input io.Reader, args []string, pf produceF
 	emit emitter, emitRecord emitterFromRecord, verb string,
 ) error {
 	if pf.ndjson {
+		// Under a bridge: say hello first (it waits for it before it reads a
+		// single message from the source), then confirm every record the broker
+		// accepted, cumulatively, so a failure leaves the bridge knowing exactly
+		// which records it must hand back instead of losing them.
+		pf.sendAck(0)
+		stored := 0
 		sent, err := forEachRecord(input, func(rec messageRecord) error {
 			if err := pf.limiter.wait(ctx); err != nil {
 				return err
 			}
-			return emitRecord(ctx, rec)
+			if err := emitRecord(ctx, rec); err != nil {
+				return err
+			}
+			stored++
+			pf.sendAck(stored)
+			return nil
 		})
 		if err != nil {
 			return err

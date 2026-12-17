@@ -14,6 +14,10 @@ subscribe notifications -g team-ops -n 0
 subscribe notifications --subscription existing-sub -n 0   # target pre-existing subscription
 ```
 
+## Metadata
+
+`--subject` maps to the Service Bus `Subject` (label). On receive the remaining TTL is relayed (`ExpiresAt` minus now); a queue without a TTL reports none.
+
 ## Subscriptions
 
 - `-g <group>`: named subscription (competing consumers within the group; different groups = fan-out).

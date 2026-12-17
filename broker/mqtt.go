@@ -53,7 +53,7 @@ func GetRootCommand() *cobra.Command {
 		AIContext: AIDoc("mqtt"),
 		// MQTT 5 (the default) carries properties and metadata natively;
 		// --mqtt-version 3 rejects them at send time instead of warning here.
-		UnsupportedFlags: []string{"priority", "selector"},
+		Capabilities: &backends.CapsMQTT,
 		ProduceFlags: func(c *cobra.Command) {
 			c.Flags().Int("qos", 1, "QoS level (0, 1, or 2)")
 			c.Flags().Bool("retain", false, "Set retain flag on published messages")

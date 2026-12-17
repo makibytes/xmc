@@ -36,15 +36,15 @@ func GetRootCommand() *cobra.Command {
 	}
 
 	return cmd.NewRootCommand(cmd.BrokerSpec{
-		Use:              "nmc",
-		Short:            "NATS Messaging Client",
-		Long:             "Command-line interface for NATS messaging",
-		AIContext:        AIDoc("nats"),
-		UnsupportedFlags: []string{"ttl", "priority", "persistent", "selector"},
-		ConsumeFlags:     streamFlag,
-		ConsumeExtra:     streamExtra,
-		ProduceFlags:     streamFlag,
-		ProduceExtra:     streamExtra,
+		Use:          "nmc",
+		Short:        "NATS Messaging Client",
+		Long:         "Command-line interface for NATS messaging",
+		AIContext:    AIDoc("nats"),
+		Capabilities: &backends.CapsNATS,
+		ConsumeFlags: streamFlag,
+		ConsumeExtra: streamExtra,
+		ProduceFlags: streamFlag,
+		ProduceExtra: streamExtra,
 		RegisterFlags: func(c *cobra.Command) {
 			backends.RegisterCommonFlags(c, &connArgs.Server, &connArgs.User, &connArgs.Password, "NMC_", "nats://localhost:4222",
 				"Server URL", "Username for authentication", "Password for authentication")

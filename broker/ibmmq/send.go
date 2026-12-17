@@ -33,19 +33,15 @@ func SendMessage(qMgr ibmmq.MQQueueManager, args SendArguments) error {
 	md := ibmmq.NewMQMD()
 	md.Format = ibmmq.MQFMT_STRING
 
-	// Set message properties
-	if args.MessageID != "" {
-		if len(args.MessageID) > 24 {
-			return fmt.Errorf("message ID must be at most 24 bytes, got %d", len(args.MessageID))
-		}
-		copy(md.MsgId[:], []byte(args.MessageID))
-	}
-	if args.CorrelationID != "" {
-		if len(args.CorrelationID) > 24 {
-			return fmt.Errorf("correlation ID must be at most 24 bytes, got %d", len(args.CorrelationID))
-		}
-		copy(md.CorrelId[:], []byte(args.CorrelationID))
-	}
+	// Set message properties. The MQMD ID fields are 24 bytes; a longer ID (UUIDs,
+	// JMS IDs, back-filled IDs relayed from other brokers) is shortened there and
+	// the full value additionally travels as a message property, which the
+	// receiving side prefers (see convertMQMDToBackendMessage). Rejecting the
+	// message instead would abort every relay of such IDs.
+	msgID, msgIDSpilled := fitMQID(args.MessageID)
+	copy(md.MsgId[:], []byte(msgID))
+	corrID, corrIDSpilled := fitMQID(args.CorrelationID)
+	copy(md.CorrelId[:], []byte(corrID))
 	if args.ReplyTo != "" {
 		md.ReplyToQ = args.ReplyTo
 	}
@@ -81,7 +77,7 @@ func SendMessage(qMgr ibmmq.MQQueueManager, args SendArguments) error {
 	// (backends.PropContentType) header-based brokers (Kafka, Pulsar, Redis,
 	// ...) use — extracted back out on receive in queue_adapter.go so it lands
 	// on Message.ContentType rather than as an ordinary application property.
-	if len(args.Properties) > 0 || args.ContentType != "" {
+	if len(args.Properties) > 0 || args.ContentType != "" || msgIDSpilled || corrIDSpilled {
 		log.Verbose("📦 adding %d properties to message...", len(args.Properties))
 
 		// Create message handle for properties
@@ -104,6 +100,16 @@ func SendMessage(qMgr ibmmq.MQQueueManager, args SendArguments) error {
 		if args.ContentType != "" {
 			if err := msgHandle.SetMP(smpo, backends.PropContentType, pd, args.ContentType); err != nil {
 				log.Verbose("⚠️  failed to set content-type: %v", err)
+			}
+		}
+		if msgIDSpilled {
+			if err := msgHandle.SetMP(smpo, backends.PropMessageID, pd, args.MessageID); err != nil {
+				log.Verbose("⚠️  failed to set full message ID: %v", err)
+			}
+		}
+		if corrIDSpilled {
+			if err := msgHandle.SetMP(smpo, backends.PropCorrelationID, pd, args.CorrelationID); err != nil {
+				log.Verbose("⚠️  failed to set full correlation ID: %v", err)
 			}
 		}
 

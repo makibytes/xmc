@@ -25,6 +25,10 @@ send orders "msg" --fifo --message-group-id checkout   # auto-appends .fifo
 
 `--message-group-id` is required for FIFO sends; without it, `-K <key>` is used, then the default group `xmc`. `--dedup-id` enables explicit deduplication; omit it for content-based deduplication (enabled by default). The group ID maps back to the key field on receive.
 
+## Limits handled for you
+
+SQS allows 10 attributes per message and restricts their names: properties that don't fit (too many, odd names, empty values) are packed into one `xmc-properties` JSON attribute and restored on receive. A binary payload (not valid SQS text) is sent base64-encoded with `JMS_SQSMessageType=byte`, like the Amazon SQS JMS library, and decoded on receive.
+
 ## Consumer groups (topics)
 
 `-g <group>`: creates SQS subscriber queue `<group>-<topic>` (scoped by topic — SQS queue names are account-global); same group = competing consumers, different groups = fan-out. Group and durable subscriber queues stay SNS-subscribed after exit, so they keep buffering; only ephemeral ones (no `-g`) are unsubscribed and deleted on close.

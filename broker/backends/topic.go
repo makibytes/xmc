@@ -1,20 +1,25 @@
 package backends
 
-import "context"
+import (
+	"context"
+	"time"
+)
 
 // PublishOptions contains options for publishing messages to a topic
 type PublishOptions struct {
 	Topic         string
 	Message       []byte
-	Key           string // Partition/ordering key (Kafka, Pulsar, Google, AWS FIFO .fifo topics)
+	Key           string // Partition/ordering key (Kafka, Pulsar, Google, AWS FIFO .fifo topics, AMQP group-id)
 	Properties    map[string]any
 	MessageID     string
 	CorrelationID string
 	ReplyTo       string
 	ContentType   string
+	Subject       string // AMQP subject / Azure Subject; ignored by other brokers
 	Priority      int
 	Persistent    bool
 	TTL           int64             // Time-to-live in milliseconds (0 = no expiry)
+	Timestamp     time.Time         // Origin creation time; only AMQP (creation-time) and Pulsar (event time) store it
 	Extra         map[string]string // Broker-specific flags (e.g. qos, retain, routing-type)
 }
 

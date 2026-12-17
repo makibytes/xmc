@@ -20,10 +20,15 @@ func SendMessage(ctx context.Context, session *amqp.Session, cache *amqpcommon.S
 		CorrelationID: args.CorrelationID,
 		MessageID:     args.MessageID,
 		ReplyTo:       args.ReplyTo,
+		Subject:       args.Subject,
+		GroupID:       args.GroupID,
+		CreationTime:  args.Timestamp,
 		Priority:      args.Priority,
 		Durable:       args.Durable,
 		TTL:           args.TTL,
 		Properties:    args.Properties,
+
+		NoAbsoluteExpiry: args.NoAbsoluteExpiry,
 	})
 	if args.TTL > 0 {
 		log.Verbose("setting TTL to %d ms", args.TTL)

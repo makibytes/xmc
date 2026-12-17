@@ -61,7 +61,7 @@ func (a *QueueAdapter) Send(ctx context.Context, opts backends.SendOptions) erro
 	}
 
 	msg := toSBMessage(opts.Message, opts.Properties,
-		opts.MessageID, opts.CorrelationID, opts.ReplyTo, opts.ContentType, opts.TTL)
+		opts.MessageID, opts.CorrelationID, opts.ReplyTo, opts.ContentType, opts.Subject, opts.TTL)
 
 	return sender.SendMessage(ctx, msg, nil)
 }

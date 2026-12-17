@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	natsclient "github.com/nats-io/nats.go"
 
@@ -67,9 +68,7 @@ func (a *QueueAdapter) Send(_ context.Context, opts backends.SendOptions) error 
 	if opts.ContentType != "" {
 		msg.Header.Set(backends.PropContentType, opts.ContentType)
 	}
-	for k, v := range backends.StringifyProps(opts.Properties) {
-		msg.Header.Set(k, v)
-	}
+	setProperties(msg.Header, opts.Properties)
 
 	_, err = a.js.PublishMsg(msg)
 	return err
@@ -226,12 +225,14 @@ func queueSubject(queue string) string {
 // request/reply and -F templating work consistently with other brokers.
 func natsToBackendMessage(msg *natsclient.Msg) *backends.Message {
 	var seqID string
+	var ts time.Time
 	// Metadata is only available on JetStream deliveries (it is parsed from
 	// the ack reply subject); core NATS messages have none.
 	if meta, err := msg.Metadata(); err == nil {
 		seqID = meta.Stream + ":" + strconv.FormatUint(meta.Sequence.Stream, 10)
+		ts = meta.Timestamp
 	}
-	return headersToBackendMessage(msg.Data, msg.Header, seqID)
+	return headersToBackendMessage(msg.Data, msg.Header, seqID, ts)
 }
 
 // headersToBackendMessage builds a backends.Message from payload and headers;
@@ -239,11 +240,13 @@ func natsToBackendMessage(msg *natsclient.Msg) *backends.Message {
 // (*nats.RawStreamMsg), which carry the same header type but different shells.
 // seqID is the broker-assigned identity ("<stream>:<stream-sequence>") used to
 // back-fill MessageID when the sender set none; empty for core NATS messages,
-// which are not stored and have no broker-assigned identity.
-func headersToBackendMessage(data []byte, header natsclient.Header, seqID string) *backends.Message {
+// which are not stored and have no broker-assigned identity. ts is the time
+// JetStream stored the message (zero for core NATS).
+func headersToBackendMessage(data []byte, header natsclient.Header, seqID string, ts time.Time) *backends.Message {
 	result := &backends.Message{
 		Data:       data,
 		Properties: make(map[string]any),
+		Timestamp:  ts,
 	}
 	for k, vals := range header {
 		if len(vals) == 0 {

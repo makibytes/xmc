@@ -18,11 +18,11 @@ func GetRootCommand() *cobra.Command {
 	var connArgs azpkg.ConnArguments
 
 	return cmd.NewRootCommand(cmd.BrokerSpec{
-		Use:              "azmc",
-		Short:            "Azure Service Bus Messaging Client",
-		Long:             "Command-line interface for Azure Service Bus messaging",
-		AIContext:        AIDoc("azure"),
-		UnsupportedFlags: []string{"priority", "persistent", "selector"},
+		Use:          "azmc",
+		Short:        "Azure Service Bus Messaging Client",
+		Long:         "Command-line interface for Azure Service Bus messaging",
+		AIContext:    AIDoc("azure"),
+		Capabilities: &backends.CapsAzure,
 		ConsumeFlags: func(c *cobra.Command) {
 			c.Flags().String("subscription", "", "Named subscription for topic consume (overrides -g)")
 		},

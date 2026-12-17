@@ -90,7 +90,9 @@ func writeToken(b *strings.Builder, message *backends.Message, format string, i 
 	case 'y':
 		b.WriteString(message.ContentType)
 	case 'P':
-		b.WriteString(strconv.Itoa(message.Priority))
+		if message.Priority != nil {
+			b.WriteString(strconv.Itoa(*message.Priority))
+		}
 	case 'u':
 		b.WriteString(strconv.FormatBool(message.Persistent))
 	case 'h':

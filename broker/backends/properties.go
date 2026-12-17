@@ -32,6 +32,18 @@ const (
 // handle property under PropContentType (see broker/ibmmq/send.go), exactly
 // like the header-based brokers.
 //
+// ADDING A METADATA FIELD: add it to Message, SendOptions and PublishOptions,
+// wire it in Message.SendOptions/PublishOptions (metadata.go) and in cmd's
+// messageRecord (ndjson.go: struct, newMessageRecord, message()), then map it in
+// each adapter that has a native slot, and declare it in capabilities.go (a
+// Field plus the Caps* of every flavour that stores/reports it; regenerate the
+// docs matrix with `go test ./broker/backends -run CapabilityMatrix -update`).
+// Unit tests fail until the relay path
+// (forward, move, bridge/--ndjson) carries it: metadata_test.go and
+// cmd/ndjson_metadata_test.go reflect over the fields. Fields a broker cannot
+// represent must stay zero on receive (Priority is a pointer for that reason:
+// nil is "unknown", 0 is a real priority) so a relay never invents a value.
+//
 // See docs/BROKERS.md's "Metadata Field Mapping" table for the current
 // per-broker native-slot-vs-PropX audit; keep it updated when adding a
 // broker or a new canonical field.

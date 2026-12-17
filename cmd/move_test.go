@@ -65,8 +65,11 @@ func TestMoveCommand_PreservesMetadata(t *testing.T) {
 		CorrelationID: "corr-1",
 		ReplyTo:       "rq",
 		ContentType:   "application/json",
-		Priority:      6,
+		Priority:      new(6),
 		Persistent:    true,
+		TTL:           30000,
+		Subject:       "orders",
+		Key:           "k1",
 		Properties:    map[string]any{"env": "prod"},
 	}
 	mock := &mockQueueBackend{receiveMsgs: []*backends.Message{msg}}
@@ -99,9 +102,16 @@ func TestMoveCommand_PreservesMetadata(t *testing.T) {
 	if opts.Properties["env"] != "prod" {
 		t.Errorf("property env = %v, want %q", opts.Properties["env"], "prod")
 	}
-	// A fresh message ID is assigned by the destination; the original is not copied.
-	if opts.MessageID != "" {
-		t.Errorf("messageID = %q, want empty (destination assigns a fresh ID)", opts.MessageID)
+	// The origin ID is kept (same as forward/bridge): a redriven message must
+	// stay recognisable to consumers that deduplicate on it.
+	if opts.MessageID != "orig-id" {
+		t.Errorf("messageID = %q, want %q", opts.MessageID, "orig-id")
+	}
+	if opts.TTL != 30000 {
+		t.Errorf("ttl = %d, want 30000 (remaining TTL must survive a move)", opts.TTL)
+	}
+	if opts.Subject != "orders" || opts.Key != "k1" {
+		t.Errorf("subject/key = %q/%q, want orders/k1", opts.Subject, opts.Key)
 	}
 }
 

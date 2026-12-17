@@ -45,6 +45,7 @@ func pubsubToBackendMessage(msg *pubsub.Message) *backends.Message {
 		ReplyTo:       attrs[backends.PropReplyTo],
 		ContentType:   attrs[backends.PropContentType],
 		Key:           msg.OrderingKey,
+		Timestamp:     msg.PublishTime,
 		InternalMetadata: map[string]any{
 			"pubsub-id":    msg.ID,
 			"publish-time": msg.PublishTime.String(),

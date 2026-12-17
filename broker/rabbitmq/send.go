@@ -19,6 +19,8 @@ func SendMessage(ctx context.Context, session *amqp.Session, cache *amqpcommon.S
 		CorrelationID: args.CorrelationID,
 		MessageID:     args.MessageID,
 		ReplyTo:       args.ReplyTo,
+		Subject:       args.Subject,
+		CreationTime:  args.Timestamp,
 		Priority:      args.Priority,
 		Durable:       args.Durable,
 		TTL:           args.TTL,

@@ -16,10 +16,11 @@ func GetRootCommand() *cobra.Command {
 	var connArgs ibmmq.ConnArguments
 
 	return cmd.NewRootCommand(cmd.BrokerSpec{
-		Use:       "imc",
-		Short:     "IBM MQ Messaging Client",
-		Long:      "Command-line interface for IBM MQ messaging",
-		AIContext: AIDoc("ibmmq"),
+		Use:          "imc",
+		Capabilities: &backends.CapsIBMMQ,
+		Short:        "IBM MQ Messaging Client",
+		Long:         "Command-line interface for IBM MQ messaging",
+		AIContext:    AIDoc("ibmmq"),
 		RegisterFlags: func(c *cobra.Command) {
 			backends.RegisterCommonFlags(c, &connArgs.Server, &connArgs.User, &connArgs.Password, "IMC_", "ibmmq://localhost:1414/QM1?channel=SYSTEM.DEF.SVRCONN",
 				"Server URL", "Username for authentication", "Password for authentication")

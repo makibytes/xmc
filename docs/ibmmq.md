@@ -23,7 +23,7 @@ None — use IBM MQ Explorer, `runmqsc`, or the web console for queue management
 - Priority (`-Y 0-9`): native MQ priority
 - TTL (`-E`): MQMD Expiry field
 - Persistent (`-d`): survives queue manager restart
-- Correlation-id, reply-to, content-type, message-id
+- Correlation-id, reply-to, content-type, message-id (MQMD IDs are 24 bytes: a longer ID is cut there and carried in full as a property, so UUIDs and relayed IDs work)
 - Request/reply (native: temporary dynamic reply queue + server-side CorrelId matching; `--model-queue`/`--dynamic-queue` override the SYSTEM.DEFAULT.MODEL.QUEUE / XMC.REPLY.* defaults on locked-down installations)
 - Move, forward; peek uses MQ's browse cursor (`-n 0` walks all messages non-destructively)
 
