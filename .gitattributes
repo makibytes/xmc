@@ -1,0 +1,3 @@
+# LF in every checkout, also on Windows (core.autocrlf=true there): tests compare
+# generated text against checked-in files byte for byte, and docs/ is go:embed'ed.
+* text=auto eol=lf

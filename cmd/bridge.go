@@ -562,7 +562,7 @@ loop:
 	switch {
 	case readErr != nil:
 		return readErr
-	case targetFailed(tgt.waitErr, exitedEarly, cmd.Context()):
+	case targetFailed(cmd.Context(), tgt.waitErr, exitedEarly):
 		suffix := ""
 		if ackMode && len(unconfirmed) > 0 {
 			suffix = fmt.Sprintf(" (%d unconfirmed message(s) were printed to stdout as NDJSON)", len(unconfirmed))
@@ -614,7 +614,7 @@ func recoverUndelivered(out, errw io.Writer, data []byte, written int) int {
 // non-zero status after a clean EOF is one too. Not failures: the user
 // cancelling the command (the process is killed with the command context) and
 // Ctrl-C, which the terminal delivers to the target as well.
-func targetFailed(waitErr error, exitedEarly bool, cmdCtx context.Context) bool {
+func targetFailed(cmdCtx context.Context, waitErr error, exitedEarly bool) bool {
 	if cmdCtx.Err() != nil {
 		return false
 	}

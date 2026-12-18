@@ -9,6 +9,7 @@ import "strings"
 // listed here.
 type Field uint16
 
+// The optional metadata fields, one bit each so that a set of them is a Field.
 const (
 	FieldPriority Field = 1 << iota
 	FieldPersistent
