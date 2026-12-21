@@ -386,8 +386,71 @@ func TestBridgeCommand_StalledConfirmationsDegradeInsteadOfHanging(t *testing.T)
 	if !strings.Contains(out, "Forwarded 10 message(s)") {
 		t.Errorf("summary missing or wrong:\n%s", out)
 	}
+	if strings.Contains(out, `"data"`) {
+		t.Errorf("a target that exits cleanly gets nothing handed back:\n%s", out)
+	}
 	if !strings.Contains(logged.String(), "continuing without confirmations") {
 		t.Errorf("the fallback should be announced, got %q", logged.String())
+	}
+}
+
+// After a stall the bridge stops tracking, but what was still unconfirmed at
+// that point, and what the target never took, must not vanish when it fails.
+func TestBridgeCommand_FailureAfterStallHandsRecordsBack(t *testing.T) {
+	for _, tc := range []struct {
+		name, target, wantErr string
+		want                  int
+	}{
+		{
+			// takes everything into its pipe, then fails
+			name:    "target exits non-zero",
+			target:  `exec sh -c 'echo "#xmc-ack 0"; cat >/dev/null; exit 3' _`,
+			wantErr: "exit status 3",
+			want:    3, // the window that was unconfirmed at the stall
+		},
+		{
+			// takes the first window, then closes its stdin
+			name:    "write to target fails",
+			target:  `exec sh -c 'echo "#xmc-ack 0"; head -n 3 >/dev/null; exec 0<&-; sleep 2' _`,
+			wantErr: "write to target",
+			want:    10,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if runtime.GOOS == "windows" {
+				t.Skip("command uses a POSIX shell")
+			}
+			prevW, prevS := bridgeWindowRecords, bridgeStallWait
+			bridgeWindowRecords, bridgeStallWait = 3, 500*time.Millisecond
+			defer func() { bridgeWindowRecords, bridgeStallWait = prevW, prevS }()
+			prevLog := log.SetErrorOutput(&bytes.Buffer{})
+			defer log.SetErrorOutput(prevLog)
+
+			mock := &mockQueueBackend{receiveMsgs: numberedMessages(10)}
+			out, errs, err := runBridge(t, mock, tc.target, "-n", "10")
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("want error containing %q, got %v", tc.wantErr, err)
+			}
+			if msg := fmt.Sprintf("%d record(s) were printed", tc.want); !strings.Contains(err.Error(), msg) {
+				t.Errorf("error should say %q: %v", msg, err)
+			}
+			if !strings.Contains(errs, "not confirmed") {
+				t.Errorf("stderr should explain the hand-back: %q", errs)
+			}
+			lines := strings.Split(strings.TrimSpace(out), "\n")
+			if len(lines) != tc.want {
+				t.Fatalf("want %d records handed back, got %d:\n%s", tc.want, len(lines), out)
+			}
+			for i, l := range lines {
+				rec, derr := decodeRecord([]byte(l))
+				if derr != nil {
+					t.Fatalf("hand-back line %d is not an NDJSON record: %v (%q)", i, derr, l)
+				}
+				if want := fmt.Sprintf("m%d", i+1); rec.Data != want {
+					t.Errorf("record %d = %q, want %q", i, rec.Data, want)
+				}
+			}
+		})
 	}
 }
 

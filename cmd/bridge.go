@@ -174,6 +174,7 @@ type bridgeTarget struct {
 	mu           sync.Mutex
 	helloSeen    bool
 	acking       bool     // confirmations are being tracked for this run
+	stalled      bool     // confirmations stopped coming and tracking was given up
 	acked        uint64   // records the target reports as stored
 	pending      [][]byte // NDJSON lines read from the source and not yet confirmed
 	pendingFirst uint64   // sequence number of pending[0]
@@ -325,7 +326,9 @@ func (t *bridgeTarget) waitProgress(ctx context.Context) bool {
 		return false
 	case <-timer.C:
 		t.mu.Lock()
-		t.acking, t.pending, t.pendingBytes = false, nil, 0
+		// Stop tracking, but keep what is unconfirmed: if the target turns out
+		// to be failing, it is all that is left of those records.
+		t.acking, t.stalled = false, true
 		t.mu.Unlock()
 		log.Error("note: the target has confirmed nothing for %s; continuing without confirmations (use --no-ack for targets that do not confirm record by record)\n", bridgeStallWait)
 		return true
@@ -338,6 +341,12 @@ func (t *bridgeTarget) unconfirmed() [][]byte {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	return append([][]byte(nil), t.pending...)
+}
+
+func (t *bridgeTarget) hasStalled() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.stalled
 }
 
 func (t *bridgeTarget) exited() bool {
@@ -467,15 +476,21 @@ func doBridge(cmd *cobra.Command, args []string, queueBackend backends.QueueBack
 	undelivered := 0
 	// flush hands the collected records to the target. When that fails the
 	// records are not lost: with confirmations they are still tracked and handed
-	// back at the end; without, the ones the target never took are printed now
-	// (complete NDJSON, metadata included) so they can be fed to `send --ndjson`.
+	// back at the end; after a stall the ones the target never took are kept for
+	// that hand-back; without confirmations they are printed now (complete
+	// NDJSON, metadata included) so they can be fed to `send --ndjson`.
+	var untaken []byte
 	flush := func() error {
 		if batch.Len() == 0 {
 			return nil
 		}
 		n, err := tgt.stdin.Write(batch.Bytes())
-		if err != nil && !ackMode {
+		switch {
+		case err == nil:
+		case !ackMode:
 			undelivered = recoverUndelivered(out, errw, batch.Bytes(), n)
+		case tgt.hasStalled():
+			untaken = bytes.Clone(notTaken(batch.Bytes(), n))
 		}
 		batch.Reset()
 		return err
@@ -553,26 +568,48 @@ loop:
 
 	// What the target never confirmed goes back to the operator, whether it
 	// failed, was interrupted with the bridge, or simply stopped early.
+	// After a stall a clean finish proves nothing is wrong (a filter may drop
+	// records on purpose), so they are handed back only if something did fail.
+	stalled := tgt.hasStalled()
 	var unconfirmed [][]byte
-	if ackMode {
+	if ackMode && (!stalled || tgt.waitErr != nil || exitedEarly || writeErr != nil ||
+		errors.Is(ctx.Err(), context.Canceled)) {
 		unconfirmed = tgt.unconfirmed()
+		for _, l := range bytes.SplitAfter(untaken, []byte{'\n'}) {
+			if len(l) > 0 {
+				unconfirmed = append(unconfirmed, l)
+			}
+		}
 		handBack(out, errw, unconfirmed)
+	}
+
+	var suffix string
+	switch {
+	case stalled:
+		if len(unconfirmed) > 0 {
+			suffix = fmt.Sprintf(" (%d record(s) were printed to stdout as NDJSON; later ones read from %s may not have been delivered)", len(unconfirmed), source)
+		}
+	case ackMode:
+		if len(unconfirmed) > 0 {
+			suffix = fmt.Sprintf(" (%d unconfirmed message(s) were printed to stdout as NDJSON)", len(unconfirmed))
+		}
+	default:
+		if n := bridged - undelivered; n > 0 {
+			suffix = fmt.Sprintf(" (%d message(s) already read from %s may not have been delivered)", n, source)
+		}
 	}
 
 	switch {
 	case readErr != nil:
 		return readErr
 	case targetFailed(cmd.Context(), tgt.waitErr, exitedEarly):
-		suffix := ""
-		if ackMode && len(unconfirmed) > 0 {
-			suffix = fmt.Sprintf(" (%d unconfirmed message(s) were printed to stdout as NDJSON)", len(unconfirmed))
-		} else if n := bridged - undelivered; !ackMode && n > 0 {
-			suffix = fmt.Sprintf(" (%d message(s) already read from %s may not have been delivered)", n, source)
-		}
 		return fmt.Errorf("target command %q %s: %w%s",
 			target, targetExitWhen(exitedEarly), targetExitCause(tgt.waitErr), suffix)
 	case writeErr != nil:
-		return fmt.Errorf("write to target: %w", writeErr)
+		if !stalled {
+			suffix = ""
+		}
+		return fmt.Errorf("write to target: %w%s", writeErr, suffix)
 	}
 
 	return summarizeForward(out, bridged-len(unconfirmed), source, target)
@@ -591,17 +628,23 @@ func handBack(out, errw io.Writer, lines [][]byte) {
 	}
 }
 
+// notTaken returns the records of data that a failed Write did not fully
+// deliver, written being how many leading bytes it accepted.
+func notTaken(data []byte, written int) []byte {
+	start := 0
+	if written > 0 && written <= len(data) {
+		start = bytes.LastIndexByte(data[:written], '\n') + 1
+	}
+	return data[start:]
+}
+
 // recoverUndelivered prints the NDJSON records of data that the target did not
 // take (written is how many leading bytes the failed Write accepted) and tells
 // the operator how to re-import them. The record that straddles the cut is
 // included whole, since the target saw at most half of it. Returns the number
 // of records printed. Only used for targets that do not confirm records.
 func recoverUndelivered(out, errw io.Writer, data []byte, written int) int {
-	start := 0
-	if written > 0 && written <= len(data) {
-		start = bytes.LastIndexByte(data[:written], '\n') + 1
-	}
-	rest := data[start:]
+	rest := notTaken(data, written)
 	n := bytes.Count(rest, []byte{'\n'})
 	_, _ = fmt.Fprintf(errw, "target command stopped accepting records; %d undelivered record(s) follow on stdout as NDJSON (re-import with: send --ndjson)\n", n)
 	_, _ = out.Write(rest)

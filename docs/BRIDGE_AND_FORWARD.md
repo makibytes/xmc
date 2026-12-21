@@ -151,7 +151,11 @@ without confirmations, as before: a failing target can lose what it had not yet 
 (at most about one pipe buffer, 64 KiB), and the bridge prints what it still held. Pass
 `--no-ack` to skip the wait for such a target. A target that says hello but later stops
 confirming one-for-one (a filter that drops some records) is detected after 30 s without a
-confirmation, announced on stderr, and relayed without confirmations from then on.
+confirmation, announced on stderr, and relayed without confirmations from then on. The
+records still unconfirmed at that moment are kept: if the target then fails, a write to it
+fails or you interrupt the bridge, they are printed to stdout, followed by any the failed
+write did not take. Records relayed after the stall are not covered. If the target finishes
+cleanly, nothing is printed.
 
 ### Broker-Specific Caveats
 
