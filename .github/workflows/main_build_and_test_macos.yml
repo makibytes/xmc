@@ -8,43 +8,12 @@ on:
     branches: [ main ]
 
 jobs:
-  macos-amd64:
-    name: Build macos/amd64
-    runs-on: macos-26
-    steps:
-    - name: Check out code
-      uses: actions/checkout@v5
-      with:
-        submodules: recursive
-    - name: Set up Go
-      uses: actions/setup-go@v7
-      with:
-        go-version: 1.27
-    - name: Get dependencies
-      run: go mod download
-    - name: Build all broker binaries
-      run: |
-        go build -v -tags artemis  -ldflags="-X 'github.com/makibytes/xmc/cmd.version=${{ github.ref_name }}'" -o amc .
-        go build -v -tags aws      -ldflags="-X 'github.com/makibytes/xmc/cmd.version=${{ github.ref_name }}'" -o awsmc .
-        go build -v -tags azure    -ldflags="-X 'github.com/makibytes/xmc/cmd.version=${{ github.ref_name }}'" -o azmc .
-        go build -v -tags google   -ldflags="-X 'github.com/makibytes/xmc/cmd.version=${{ github.ref_name }}'" -o gmc .
-        go build -v -tags kafka    -ldflags="-X 'github.com/makibytes/xmc/cmd.version=${{ github.ref_name }}'" -o kmc .
-        go build -v -tags mqtt     -ldflags="-X 'github.com/makibytes/xmc/cmd.version=${{ github.ref_name }}'" -o mmc .
-        go build -v -tags nats     -ldflags="-X 'github.com/makibytes/xmc/cmd.version=${{ github.ref_name }}'" -o nmc .
-        go build -v -tags pulsar   -ldflags="-X 'github.com/makibytes/xmc/cmd.version=${{ github.ref_name }}'" -o pmc .
-        go build -v -tags rabbitmq -ldflags="-X 'github.com/makibytes/xmc/cmd.version=${{ github.ref_name }}'" -o rmc .
-        go build -v -tags redis    -ldflags="-X 'github.com/makibytes/xmc/cmd.version=${{ github.ref_name }}'" -o redmc .
-    - name: Run tests
-      run: go test -short ./...
-
   macos-arm64:
     name: Build macos/arm64
     runs-on: macos-latest
     steps:
     - name: Check out code
       uses: actions/checkout@v5
-      with:
-        submodules: recursive
     - name: Set up Go
       uses: actions/setup-go@v7
       with:

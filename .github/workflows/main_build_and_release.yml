@@ -13,6 +13,8 @@ jobs:
     name: Build and release
     runs-on: ubuntu-latest
     strategy:
+      # one transient error must not cancel the other builds
+      fail-fast: false
       matrix:
         goos: [linux, windows, darwin]
         goarch: [amd64, arm64]
@@ -33,8 +35,6 @@ jobs:
     steps:
     - name: Check out code
       uses: actions/checkout@v5
-      with:
-        submodules: recursive
     - name: Set up Go
       uses: actions/setup-go@v7
       with:
@@ -45,6 +45,7 @@ jobs:
         build_flags: "-tags=${{ matrix.flavor.tag }}"
         ldflags: "-X github.com/makibytes/xmc/cmd.version=${{ github.ref_name }}"
         github_token: ${{ secrets.GITHUB_TOKEN }}
+        overwrite: true # so a failed job can be re-run
         binary_name: ${{ matrix.flavor.binary }}
         goos: ${{ matrix.goos }}
         goarch: ${{ matrix.goarch }}
@@ -55,8 +56,6 @@ jobs:
     steps:
     - name: Check out code
       uses: actions/checkout@v5
-      with:
-        submodules: recursive
     - name: Build Docker image
       run: docker build -t xmc-ibmmq-builder build/ibmmq
     - name: Build imc binary
@@ -88,8 +87,6 @@ jobs:
     steps:
     - name: Check out code
       uses: actions/checkout@v5
-      with:
-        submodules: recursive
     - name: Set up Go
       uses: actions/setup-go@v7
       with:

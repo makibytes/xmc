@@ -14,8 +14,6 @@ jobs:
     steps:
     - name: Check out code
       uses: actions/checkout@v5
-      with:
-        submodules: recursive
     - name: Set up Go
       uses: actions/setup-go@v7
       with:
