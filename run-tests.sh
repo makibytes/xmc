@@ -2,7 +2,7 @@
 
 # Auto-detect the broker binary or use XMC_BINARY if set
 if [ -z "$XMC_BINARY" ]; then
-    for bin in amc imc kmc mmc rmc nmc pmc; do
+    for bin in amc imc kmc mmc rmc nmc pmc redmc gmc awsmc azmc; do
         if [ -f "./$bin" ]; then
             XMC_BINARY="./$bin"
             break
@@ -24,6 +24,10 @@ case "$(basename "$XMC_BINARY")" in
     rmc) XMC_ENV_PREFIX="RMC" ;;
     nmc) XMC_ENV_PREFIX="NMC" ;;
     pmc) XMC_ENV_PREFIX="PMC" ;;
+    redmc) XMC_ENV_PREFIX="REDMC" ;;
+    gmc) XMC_ENV_PREFIX="GMC" ;;
+    awsmc) XMC_ENV_PREFIX="AWSMC" ;;
+    azmc) XMC_ENV_PREFIX="AZMC" ;;
     *)   echo "Unknown binary: $XMC_BINARY"; exit 1 ;;
 esac
 
