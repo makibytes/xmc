@@ -21,7 +21,7 @@ require (
 	github.com/eclipse/paho.golang v0.24.0
 	github.com/eclipse/paho.mqtt.golang v1.5.2
 	github.com/ibm-messaging/mq-golang/v5 v5.7.3
-	github.com/mattn/go-runewidth v0.0.33
+	github.com/mattn/go-runewidth v0.0.34
 	github.com/muesli/termenv v0.16.0
 	github.com/nats-io/nats.go v1.56.0
 	github.com/redis/go-redis/v9 v9.24.1
